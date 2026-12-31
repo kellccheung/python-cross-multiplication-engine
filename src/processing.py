@@ -18,7 +18,6 @@ from utils import (
     parse_enabled,
     parse_finite_number,
     resolve_path,
-    try_finite_number,
 )
 
 PREMIUM_COLUMN = "ANN_PREM_IF_USD_1"
@@ -65,16 +64,9 @@ class RunConfig:
 class PrnDocument:
     source_path: Path
     leading_lines: list[str]
-    header_line: str
     columns: list[str]
     data: pl.DataFrame
     trailing_lines: list[str]
-
-
-@dataclass
-class SalesTable:
-    records: dict[tuple[str, str], dict[str, float]]
-    keys: set[tuple[str, str]]
 
 
 @dataclass
@@ -173,7 +165,6 @@ def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
     return PrnDocument(
         source_path=path,
         leading_lines=leading_lines,
-        header_line=header_line,
         columns=columns,
         data=data,
         trailing_lines=trailing_lines,
@@ -183,7 +174,10 @@ def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
 def first_row_premium(data: pl.DataFrame) -> float | None:
     if data.height == 0 or PREMIUM_COLUMN not in data.columns:
         return None
-    return try_finite_number(data[PREMIUM_COLUMN][0])
+    try:
+        return parse_finite_number(data[PREMIUM_COLUMN][0])
+    except (TypeError, ValueError):
+        return None
 
 
 def require_float64_columns(data: pl.DataFrame) -> None:
@@ -197,17 +191,15 @@ def require_float64_columns(data: pl.DataFrame) -> None:
         )
 
 
-def scale_prn_data(data: pl.DataFrame, factor: float | None, zero_output: bool) -> pl.DataFrame:
-    if not zero_output:
-        if factor is None or not math.isfinite(factor):
-            raise ValueError("Scaling factor is missing or non-finite")
-    require_float64_columns(data)
-    multiplier = 0.0 if zero_output else float(factor)
-    return data * multiplier
+def scale_prn_data(data: pl.DataFrame, factor: float | None) -> pl.DataFrame:
+    if factor is None:
+        return data * 0.0
+    if not math.isfinite(factor):
+        raise ValueError("Scaling factor is missing or non-finite")
+    return data * float(factor)
 
 
 def render_prn(document: PrnDocument, data: pl.DataFrame) -> str:
-    require_float64_columns(data)
     lines = list(document.leading_lines)
     for row in data.iter_rows():
         lines.append(",".join(format_six(float(cell)) for cell in row))
@@ -373,7 +365,9 @@ def load_run_configs(config_path: Path, root: Path) -> list[RunConfig]:
     return runs
 
 
-def load_sales(workbook_path: Path, sheet_name: str, groups: list[str]) -> SalesTable:
+def load_sales(
+    workbook_path: Path, sheet_name: str, groups: list[str]
+) -> dict[tuple[str, str], dict[str, float]]:
     if workbook_path.suffix.lower() != ".xlsx":
         raise ValueError(f"Sales workbook must be .xlsx: {workbook_path}")
     if not workbook_path.is_file():
@@ -408,7 +402,7 @@ def load_sales(workbook_path: Path, sheet_name: str, groups: list[str]) -> Sales
                 )
             amounts[group] = amount
         records[key] = amounts
-    return SalesTable(records=records, keys=set(records))
+    return records
 
 
 def cache_paths(cache_root: Path, run_id: str, filename: str) -> tuple[Path, Path, Path]:
@@ -438,11 +432,6 @@ def write_manifest(manifest_path: Path, payload: dict) -> None:
     os.replace(tmp_path, manifest_path)
 
 
-def source_signature(path: Path) -> tuple[int, int]:
-    stat = path.stat()
-    return stat.st_size, stat.st_mtime_ns
-
-
 def cache_is_current(
     entry: dict | None,
     path: Path,
@@ -453,10 +442,10 @@ def cache_is_current(
 ) -> bool:
     if not entry or entry.get("status") != "ok":
         return False
-    size, mtime_ns = source_signature(path)
+    stat = path.stat()
     return (
-        entry.get("size") == size
-        and entry.get("mtime_ns") == mtime_ns
+        entry.get("size") == stat.st_size
+        and entry.get("mtime_ns") == stat.st_mtime_ns
         and entry.get("header_row") == header_row
         and entry.get("first_data_row") == first_data_row
         and entry.get("cache_format") == CACHE_FORMAT
@@ -470,9 +459,14 @@ def write_cache(document: PrnDocument, parquet_path: Path, structure_path: Path)
     tmp_parquet = parquet_path.with_suffix(".parquet.tmp")
     tmp_structure = structure_path.with_suffix(".json.tmp")
     document.data.write_parquet(tmp_parquet)
+    header_line = next(
+        line
+        for line in document.leading_lines
+        if [part.strip() for part in line.split(",")] == document.columns
+    )
     structure = {
         "leading_lines": document.leading_lines,
-        "header_line": document.header_line,
+        "header_line": header_line,
         "columns": document.columns,
         "trailing_lines": document.trailing_lines,
         "source_name": document.source_path.name,
@@ -484,27 +478,10 @@ def write_cache(document: PrnDocument, parquet_path: Path, structure_path: Path)
     os.replace(tmp_structure, structure_path)
 
 
-def read_cache(source_path: Path, parquet_path: Path, structure_path: Path) -> PrnDocument:
-    with structure_path.open("r", encoding="utf-8") as handle:
-        structure = json.load(handle)
-    data = pl.read_parquet(parquet_path)
-    return PrnDocument(
-        source_path=source_path,
-        leading_lines=list(structure["leading_lines"]),
-        header_line=structure["header_line"],
-        columns=list(structure["columns"]),
-        data=data,
-        trailing_lines=list(structure["trailing_lines"]),
+def compile_prn(path: Path, settings: Settings, run_id: str) -> bool:
+    parquet_path, structure_path, manifest_path = cache_paths(
+        settings.cache_root, run_id, path.name
     )
-
-
-def compile_prn(
-    path: Path,
-    settings: Settings,
-    cache_root: Path,
-    run_id: str,
-) -> bool:
-    parquet_path, structure_path, manifest_path = cache_paths(cache_root, run_id, path.name)
     manifest = load_manifest(manifest_path)
     entry = manifest.get("files", {}).get(str(path))
     if cache_is_current(
@@ -519,12 +496,12 @@ def compile_prn(
 
     document = read_prn(path, settings.header_row, settings.first_data_row)
     write_cache(document, parquet_path, structure_path)
-    size, mtime_ns = source_signature(path)
+    stat = path.stat()
     manifest.setdefault("files", {})[str(path)] = {
         "source_path": str(path),
         "filename": path.name,
-        "size": size,
-        "mtime_ns": mtime_ns,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
         "header_row": settings.header_row,
         "first_data_row": settings.first_data_row,
         "cache_format": CACHE_FORMAT,
@@ -539,9 +516,17 @@ def compile_prn(
 def load_compiled_prn(compiled: CompiledFile) -> PrnDocument:
     if not compiled.parquet_path.is_file() or not compiled.structure_path.is_file():
         raise ValueError(f"Compiled files are missing for {compiled.filename}")
-    document = read_cache(compiled.source_path, compiled.parquet_path, compiled.structure_path)
-    require_float64_columns(document.data)
-    return document
+    with compiled.structure_path.open("r", encoding="utf-8") as handle:
+        structure = json.load(handle)
+    data = pl.read_parquet(compiled.parquet_path)
+    require_float64_columns(data)
+    return PrnDocument(
+        source_path=compiled.source_path,
+        leading_lines=list(structure["leading_lines"]),
+        columns=list(structure["columns"]),
+        data=data,
+        trailing_lines=list(structure["trailing_lines"]),
+    )
 
 
 def list_compiled_files(cache_root: Path, run_id: str) -> list[CompiledFile]:

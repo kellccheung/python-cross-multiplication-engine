@@ -52,13 +52,6 @@ def parse_finite_number(value: object) -> float:
     return number
 
 
-def try_finite_number(value: object) -> float | None:
-    try:
-        return parse_finite_number(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def format_six(value: float) -> str:
     if not math.isfinite(value):
         raise ValueError("non-finite output value")
