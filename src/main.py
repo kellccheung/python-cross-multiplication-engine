@@ -53,7 +53,7 @@ def add_report_row(
 
 
 def collect_unique_keys(
-    named_items: list[tuple[str, Path | None]],
+    filenames: list[str],
     run_id: str,
     report_rows: list[dict[str, object]],
     columns: list[str],
@@ -62,7 +62,7 @@ def collect_unique_keys(
     errors = 0
     keys_to_names: dict[tuple[str, str], list[str]] = {}
     valid_items: list[tuple[str, tuple[str, str]]] = []
-    for filename, _path in named_items:
+    for filename in filenames:
         try:
             key = extract_file_key(filename)
         except ValueError as exc:
@@ -110,20 +110,20 @@ def compile_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[in
         )
         return 1, 0
 
+    files_by_name = {path.name: path for path in prn_files}
     valid_files, key_errors = collect_unique_keys(
-        [(path.name, path) for path in prn_files],
+        list(files_by_name),
         run.run_id,
         report_rows,
         COMPILE_REPORT_COLUMNS,
         "Duplicate PRN key {key} in " + str(run.prn_input_folder),
     )
     errors += key_errors
-    files_by_name = {path.name: path for path in prn_files}
 
     for filename, _key in valid_files:
         path = files_by_name[filename]
         try:
-            skipped = compile_prn(path, settings, settings.cache_root, run.run_id)
+            skipped = compile_prn(path, settings, run.run_id)
             add_report_row(
                 report_rows,
                 COMPILE_REPORT_COLUMNS,
@@ -174,18 +174,18 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
         )
         return 1, 0
 
+    compiled_by_name = {item.filename: item for item in compiled_files}
     valid_files, key_errors = collect_unique_keys(
-        [(item.filename, None) for item in compiled_files],
+        list(compiled_by_name),
         run.run_id,
         report_rows,
         SCALE_REPORT_COLUMNS,
         "Duplicate compiled PRN key {key}",
     )
     errors += key_errors
-    compiled_by_name = {item.filename: item for item in compiled_files}
 
     matched_keys = {key for _, key in valid_files}
-    for key in sorted(sales.keys - matched_keys):
+    for key in sorted(sales.keys() - matched_keys):
         warnings += 1
         add_report_row(
             report_rows,
@@ -198,7 +198,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
         )
 
     for filename, key in valid_files:
-        if key not in sales.records:
+        if key not in sales:
             errors += 1
             add_report_row(
                 report_rows,
@@ -227,14 +227,10 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
             continue
 
         for group in run.groups:
-            target_sales = sales.records[key][group.column_name]
+            target_sales = sales[key][group.column_name]
             try:
                 factor = scaling_factor(target_sales, base_premium)
-                scaled = scale_prn_data(
-                    document.data,
-                    factor=factor,
-                    zero_output=target_sales == 0,
-                )
+                scaled = scale_prn_data(document.data, factor)
                 destination = group.output_path / filename
                 write_output_atomic(destination, render_prn(document, scaled))
                 add_report_row(
