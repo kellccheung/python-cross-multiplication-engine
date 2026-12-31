@@ -34,6 +34,7 @@ REQUIRED_GROUP_COLUMNS = ["Run_ID", "Column_Name", "Enabled"]
 REQUIRED_SALES_COLUMNS = ["Product_Code", "SPCODE"]
 
 VALID_STEPS = {"compile", "scale"}
+CACHE_FORMAT = 2
 
 
 @dataclass
@@ -138,25 +139,30 @@ def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
     if not data_lines:
         raise ValueError(f"PRN file has no data rows: {path.name}")
 
-    parsed_rows: list[list[str]] = []
+    parsed_rows: list[list[float]] = []
     for offset, line in enumerate(data_lines, start=first_data_row):
         cells = line.split(",")
         if len(cells) != len(columns):
             raise ValueError(
                 f"PRN row {offset} has {len(cells)} columns; expected {len(columns)}"
             )
-        cleaned: list[str] = []
+        parsed_row: list[float] = []
         for cell in cells:
-            number = try_finite_number(cell)
-            if number is None and cell.strip() != "":
-                cleaned.append(cell)
-            elif number is None:
-                raise ValueError(f"PRN row {offset} contains a blank data cell")
-            else:
-                cleaned.append(cell.strip())
-        parsed_rows.append(cleaned)
+            try:
+                parsed_row.append(parse_finite_number(cell))
+            except (TypeError, ValueError) as exc:
+                if cell.strip() == "":
+                    raise ValueError(f"PRN row {offset} contains a blank data cell") from exc
+                raise ValueError(
+                    f"PRN row {offset} contains a non-numeric data cell: {cell!r}"
+                ) from exc
+        parsed_rows.append(parsed_row)
 
-    data = pl.DataFrame(parsed_rows, schema=columns, orient="row")
+    data = pl.DataFrame(
+        parsed_rows,
+        schema={column: pl.Float64 for column in columns},
+        orient="row",
+    )
     premium = first_row_premium(data)
     if premium is None:
         raise ValueError(f"First data row {PREMIUM_COLUMN} is not a finite number")
@@ -176,48 +182,31 @@ def first_row_premium(data: pl.DataFrame) -> float | None:
     return try_finite_number(data[PREMIUM_COLUMN][0])
 
 
+def require_float64_columns(data: pl.DataFrame) -> None:
+    non_numeric = [
+        name for name, dtype in data.schema.items() if dtype != pl.Float64
+    ]
+    if non_numeric:
+        raise ValueError(
+            "Compiled PRN data must use Float64 columns; rerun compile. "
+            f"Non-numeric columns: {', '.join(non_numeric)}"
+        )
+
+
 def scale_prn_data(data: pl.DataFrame, factor: float | None, zero_output: bool) -> pl.DataFrame:
     if not zero_output:
         if factor is None or not math.isfinite(factor):
             raise ValueError("Scaling factor is missing or non-finite")
-
-    scaled_columns: list[pl.Series] = []
-    for name in data.columns:
-        values = data[name].to_list()
-        output: list[str] = []
-        numeric_values: list[float] = []
-        numeric_mask: list[bool] = []
-        for cell in values:
-            number = try_finite_number(cell)
-            if number is None:
-                numeric_mask.append(False)
-                numeric_values.append(0.0)
-            else:
-                numeric_mask.append(True)
-                numeric_values.append(number)
-        if all(numeric_mask):
-            series = pl.Series(name, numeric_values, dtype=pl.Float64)
-            if zero_output:
-                scaled = pl.Series(name, [0.0] * len(numeric_values), dtype=pl.Float64)
-            else:
-                scaled = series * factor
-            for value in scaled.to_list():
-                output.append(format_six(float(value)))
-        else:
-            for cell, is_numeric, number in zip(values, numeric_mask, numeric_values):
-                if not is_numeric:
-                    output.append("" if cell is None else str(cell))
-                    continue
-                scaled_value = 0.0 if zero_output else number * float(factor)
-                output.append(format_six(scaled_value))
-        scaled_columns.append(pl.Series(name, output, dtype=pl.Utf8))
-    return pl.DataFrame(scaled_columns)
+    require_float64_columns(data)
+    multiplier = 0.0 if zero_output else float(factor)
+    return data * multiplier
 
 
 def render_prn(document: PrnDocument, data: pl.DataFrame) -> str:
+    require_float64_columns(data)
     lines = list(document.leading_lines)
     for row in data.iter_rows():
-        lines.append(",".join("" if cell is None else str(cell) for cell in row))
+        lines.append(",".join(format_six(float(cell)) for cell in row))
     lines.extend(document.trailing_lines)
     return "\r\n".join(lines) + "\r\n"
 
@@ -446,6 +435,7 @@ def cache_is_current(
         and entry.get("mtime_ns") == mtime_ns
         and entry.get("header_row") == header_row
         and entry.get("first_data_row") == first_data_row
+        and entry.get("cache_format") == CACHE_FORMAT
         and parquet_path.is_file()
         and structure_path.is_file()
     )
@@ -513,6 +503,7 @@ def compile_prn(
         "mtime_ns": mtime_ns,
         "header_row": settings.header_row,
         "first_data_row": settings.first_data_row,
+        "cache_format": CACHE_FORMAT,
         "parquet": str(parquet_path),
         "structure": str(structure_path),
         "status": "ok",
@@ -524,7 +515,9 @@ def compile_prn(
 def load_compiled_prn(compiled: CompiledFile) -> PrnDocument:
     if not compiled.parquet_path.is_file() or not compiled.structure_path.is_file():
         raise ValueError(f"Compiled files are missing for {compiled.filename}")
-    return read_cache(compiled.source_path, compiled.parquet_path, compiled.structure_path)
+    document = read_cache(compiled.source_path, compiled.parquet_path, compiled.structure_path)
+    require_float64_columns(document.data)
+    return document
 
 
 def list_compiled_files(cache_root: Path, run_id: str) -> list[CompiledFile]:

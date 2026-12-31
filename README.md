@@ -40,8 +40,9 @@ Run `setup.bat` first. `run.bat` uses the `.venv` interpreter and exits if that 
 
 The two steps run separately:
 
-1. After Prophet PRN files arrive, set `Step` to `compile` and run the program. This writes unscaled Parquet, structure metadata, and a manifest under `Cache_Root\<Run_ID>\`.
+1. After Prophet PRN files arrive, set `Step` to `compile` and run the program. This writes unscaled numeric Parquet, structure metadata, and a manifest under `Cache_Root\<Run_ID>\`.
 2. Later, when the sales workbook is ready, set `Step` to `scale` and run the program again. Scale reads the compiled files and does not need the original PRN files.
+3. After upgrading to numeric Parquet, run compile again before scale so the compiled store is numeric.
 
 ```bat
 run.bat
@@ -74,14 +75,16 @@ The default sample config uses `Step=compile`. That compile run is expected to s
 
 ## Operating rules used in v1
 
-- `Step=compile` scans `*.PRN` in the configured input folder only and writes compiled Parquet files.
-- `Step=scale` reads compiled Parquet, structure files, and the manifest. It does not parse original PRN files and does not require those PRN files to remain.
+- `Step=compile` scans `*.PRN` in the configured input folder only and writes compiled numeric Parquet files.
+- Every PRN data cell must be a finite number.
+- `Step=scale` reads compiled numeric Parquet, structure files, and the manifest. It does not parse original PRN files and does not require those PRN files to remain.
 - Product Code is the first six filename characters. SPCODE is the four digits after `#`.
 - Duplicate sales keys or duplicate PRN keys are rejected.
 - Blank, negative, or non-finite sales amounts are rejected.
 - Zero sales writes a zero-valued PRN. Positive sales with a zero base premium fails that file and group.
-- Output numbers use exactly six decimal places and CRLF line endings.
-- Unchanged PRN files are skipped on recompile. Skip detection uses file size, modification time, and parser settings.
+- Scaled values keep full precision until PRN write. Output numbers use exactly six decimal places and CRLF line endings.
+- Unchanged PRN files are skipped on recompile. Skip detection uses file size, modification time, parser settings, and cache format.
+- After this numeric Parquet change, rerun compile before scale.
 - Source PRN files are never modified. Existing output is replaced only after a complete temporary file is written.
 - Stale output files from earlier executions are not deleted automatically.
 - Output replacement is atomic per file, not per run. A failed run may contain newly written files and files left from an earlier execution.
