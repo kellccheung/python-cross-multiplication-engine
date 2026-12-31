@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import shutil
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
+import polars as pl
 from openpyxl import Workbook, load_workbook
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,10 +23,13 @@ from processing import (  # noqa: E402
     compile_prn,
     extract_file_key,
     first_row_premium,
+    load_manifest,
     load_sales,
     read_prn,
+    render_prn,
     scale_prn_data,
     scaling_factor,
+    write_manifest,
 )
 from processing import Settings as ProcessingSettings  # noqa: E402
 
@@ -127,6 +132,18 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(document.leading_lines[3], '"*"')
         self.assertEqual(document.data.height, 1213)
         self.assertEqual(len(document.columns), 168)
+        self.assertTrue(all(dtype == pl.Float64 for dtype in document.data.schema.values()))
+
+    def test_non_numeric_data_cell_fails_parse(self) -> None:
+        path = self.temp / "C07A2V#1401.PRN"
+        write_prn(path, "C07A2V", 680.4)
+        lines = path.read_text(encoding="ascii").splitlines()
+        cells = lines[4].split(",")
+        cells[1] = "TEXT"
+        lines[4] = ",".join(cells)
+        path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", newline="")
+        with self.assertRaises(ValueError):
+            read_prn(path, 3, 5)
 
     def test_scaling_and_six_decimals(self) -> None:
         path = self.temp / "C07A2V#1401.PRN"
@@ -134,9 +151,16 @@ class EngineTests(unittest.TestCase):
         document = read_prn(path, 3, 5)
         factor = scaling_factor(100000, 680.4)
         scaled = scale_prn_data(document.data, factor, zero_output=False)
-        self.assertEqual(scaled["ANN_PREM_IF_USD_1"][0], "100000.000000")
-        self.assertEqual(scaled["AMOUNT"][0], f"{10.0 * factor:.6f}")
-        self.assertEqual(scaled["t"][1], f"{1.0 * factor:.6f}")
+        self.assertAlmostEqual(scaled["ANN_PREM_IF_USD_1"][0], 100000.0)
+        self.assertAlmostEqual(scaled["AMOUNT"][0], 10.0 * factor)
+        self.assertAlmostEqual(scaled["t"][1], 1.0 * factor)
+        rendered = render_prn(document, scaled).splitlines()
+        header = rendered[2].split(",")
+        first = rendered[4].split(",")
+        second = rendered[5].split(",")
+        self.assertEqual(first[header.index("ANN_PREM_IF_USD_1")], "100000.000000")
+        self.assertEqual(first[header.index("AMOUNT")], f"{10.0 * factor:.6f}")
+        self.assertEqual(second[header.index("t")], f"{1.0 * factor:.6f}")
 
     def test_zero_sales_writes_zeros(self) -> None:
         path = self.temp / "C07A2V#1402.PRN"
@@ -144,7 +168,10 @@ class EngineTests(unittest.TestCase):
         document = read_prn(path, 3, 5)
         scaled = scale_prn_data(document.data, None, zero_output=True)
         for column in scaled.columns:
-            self.assertTrue(all(value == "0.000000" for value in scaled[column].to_list()))
+            self.assertTrue(all(value == 0.0 for value in scaled[column].to_list()))
+        rendered = render_prn(document, scaled).splitlines()
+        for line in rendered[4:]:
+            self.assertTrue(all(value == "0.000000" for value in line.split(",")))
 
     def test_zero_base_premium_fails_positive_sales(self) -> None:
         with self.assertRaises(ValueError):
@@ -163,6 +190,8 @@ class EngineTests(unittest.TestCase):
             step="compile",
         )
         self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        compiled = pl.read_parquet(settings.cache_root / "RUN1" / "C07A2V#1401.PRN.parquet")
+        self.assertTrue(all(dtype == pl.Float64 for dtype in compiled.schema.values()))
         self.assertTrue(compile_prn(source, settings, settings.cache_root, "RUN1"))
 
         time.sleep(0.05)
@@ -178,6 +207,78 @@ class EngineTests(unittest.TestCase):
             step="compile",
         )
         self.assertFalse(compile_prn(source, shifted, shifted.cache_root, "RUN1"))
+
+    def test_compile_rebuilds_old_string_cache(self) -> None:
+        source = self.temp / "input" / "C07A2V#1401.PRN"
+        source.parent.mkdir()
+        write_prn(source, "C07A2V", 680.4)
+        settings = ProcessingSettings(
+            header_row=3,
+            first_data_row=5,
+            cache_root=self.temp / "cache",
+            log_root=self.temp / "logs",
+            step="compile",
+        )
+        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        parquet_path = settings.cache_root / "RUN1" / "C07A2V#1401.PRN.parquet"
+        manifest_path = settings.cache_root / "RUN1" / "manifest.json"
+        string_frame = pl.DataFrame(
+            {
+                "t": ["0.000000", "1.000000"],
+                "OTHER": ["2.000000", "2.000000"],
+                "ANN_PREM_IF_USD_1": ["680.400000", "680.400000"],
+                "AMOUNT": ["10.000000", "8.000000"],
+            }
+        )
+        string_frame.write_parquet(parquet_path)
+        manifest = load_manifest(manifest_path)
+        entry = next(iter(manifest["files"].values()))
+        entry.pop("cache_format", None)
+        write_manifest(manifest_path, manifest)
+
+        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        rebuilt = pl.read_parquet(parquet_path)
+        self.assertTrue(all(dtype == pl.Float64 for dtype in rebuilt.schema.values()))
+        rebuilt_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rebuilt_entry = next(iter(rebuilt_manifest["files"].values()))
+        self.assertEqual(rebuilt_entry["cache_format"], 2)
+
+    def test_scale_rejects_non_numeric_parquet(self) -> None:
+        input_a = self.temp / "input"
+        input_a.mkdir()
+        write_prn(input_a / "C07A2V#1401.PRN", "C07A2V", 680.4)
+        write_sales(self.temp / "sales.xlsx", [("C07A2V", "1401", "A", 100000, 80000)])
+        config = self.temp / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                (
+                    "RUN_A",
+                    True,
+                    str(input_a),
+                    str(self.temp / "sales.xlsx"),
+                    "Sales",
+                    str(self.temp / "output"),
+                )
+            ],
+            groups=[("RUN_A", "27Q1", True)],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+            step="compile",
+        )
+        self.assertEqual(main([str(config)]), 0)
+        parquet_path = self.temp / "cache" / "RUN_A" / "C07A2V#1401.PRN.parquet"
+        pl.DataFrame(
+            {
+                "t": ["0.000000", "1.000000"],
+                "OTHER": ["2.000000", "2.000000"],
+                "ANN_PREM_IF_USD_1": ["680.400000", "680.400000"],
+                "AMOUNT": ["10.000000", "8.000000"],
+            }
+        ).write_parquet(parquet_path)
+        set_config_step(config, "scale")
+        self.assertEqual(main([str(config)]), 1)
+        self.assertFalse((self.temp / "output" / "27Q1" / "C07A2V#1401.PRN").exists())
 
     def test_sales_reads_cached_formula_result(self) -> None:
         sales = load_sales(

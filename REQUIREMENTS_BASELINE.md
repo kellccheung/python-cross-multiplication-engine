@@ -37,10 +37,11 @@ The engine treats both numbers as the same unit. It cannot detect a monthly-prem
 
 ## Calculation rules
 
-- Scale every numeric data column by the same file/group factor, including any numeric time, duration, age, rate, or count fields.
+- Every PRN data cell is a finite number. Scale every data column by the same file/group factor, including time, duration, age, rate, or count fields.
+- Compiled Parquet stores unscaled numeric `Float64` values.
 - Zero target sales writes a structural copy with all numeric values `0.000000` and does not divide.
 - Positive target sales with a zero base premium fails that file/group.
-- Output numbers use exactly six decimal places.
+- Scaled values keep full precision until PRN write. Output numbers use exactly six decimal places.
 - One output folder per enabled group. Folder name equals the sales column header. Original PRN filenames are preserved.
 - Source PRN files are never modified. Output replacement writes a temporary file in the destination directory, then uses `os.replace()`.
 
@@ -51,12 +52,13 @@ The engine treats both numbers as the same unit. It cannot detect a monthly-prem
 - Reject blank, negative, or non-finite sales amounts, and non-finite source values.
 - Sales input is `.xlsx` only. CSV sales files are out of v1.
 - Header row and first data row stay shared Settings defaults.
-- A data cell is numeric if it parses as a finite number. Otherwise copy it through unchanged and log a warning if unexpected.
+- Every PRN data cell must parse as a finite number. Blank or non-numeric data cells fail that file.
 - Preserve structural line content. Write Windows CRLF line endings. Byte-identical quoting is not required.
 - Do not delete stale output files automatically.
 - Resolve relative config, input, cache, and output paths against the program root (`run.bat` directory).
 - Keep v1 without post-write numerical reconciliation, as specified.
-- Compile may skip an unchanged PRN when size, modification time, and parser settings still match. Scale does not compare compiled files with original PRNs.
+- Compile may skip an unchanged PRN when size, modification time, parser settings, and cache format still match. Scale does not compare compiled files with original PRNs.
+- After the numeric Parquet change, rerun compile before scale so the compiled store is numeric.
 
 ## Sample files
 
