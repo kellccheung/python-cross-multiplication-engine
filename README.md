@@ -26,7 +26,9 @@ Default config file: `config\config.xlsx`
 |-------|---------|
 | Runs | One row per Prophet run: `Run_ID`, `Enabled`, `PRN_Input_Folder`, `Sales_Workbook`, `Sales_Sheet`, `Output_Root` |
 | Projection_Groups | Enabled sales columns for each run: `Run_ID`, `Column_Name`, `Enabled` |
-| Settings | `Header_Row`, `First_Data_Row`, `Cache_Root`, `Log_Root` |
+| Settings | `Header_Row`, `First_Data_Row`, `Cache_Root`, `Log_Root`, `Step` |
+
+`Step` is required and must be `compile` or `scale`. One `run.bat` execution performs only the selected step for every enabled run.
 
 Relative paths resolve from the program folder, which is the folder that contains `run.bat`.
 
@@ -35,6 +37,11 @@ Recalculate and save each sales workbook in Excel before running. The program re
 ## Run
 
 Run `setup.bat` first. `run.bat` uses the `.venv` interpreter and exits if that environment is missing.
+
+The two steps run separately:
+
+1. After Prophet PRN files arrive, set `Step` to `compile` and run the program. This writes unscaled Parquet, structure metadata, and a manifest under `Cache_Root\<Run_ID>\`.
+2. Later, when the sales workbook is ready, set `Step` to `scale` and run the program again. Scale reads the compiled files and does not need the original PRN files.
 
 ```bat
 run.bat
@@ -57,7 +64,7 @@ A timestamped CSV report and summary text file are written under `logs\`.
 
 Synthetic samples are in `samples\`. The default `config\config.xlsx` points at those files.
 
-The sample run is expected to finish as `FAILED` because `F00BAD#1701.PRN` has no sales key. Other files still process. `E99Z1A#1601` is a sales-only key and is reported as a warning.
+The default sample config uses `Step=compile`. That compile run is expected to succeed. After changing `Step` to `scale`, the sample scale run is expected to finish as `FAILED` because `F00BAD#1701.PRN` has no sales key. Other files still process. `E99Z1A#1601` is a sales-only key and is reported as a warning.
 
 ## Tests
 
@@ -67,13 +74,14 @@ The sample run is expected to finish as `FAILED` because `F00BAD#1701.PRN` has n
 
 ## Operating rules used in v1
 
-- Scan `*.PRN` in the configured input folder only.
+- `Step=compile` scans `*.PRN` in the configured input folder only and writes compiled Parquet files.
+- `Step=scale` reads compiled Parquet, structure files, and the manifest. It does not parse original PRN files and does not require those PRN files to remain.
 - Product Code is the first six filename characters. SPCODE is the four digits after `#`.
 - Duplicate sales keys or duplicate PRN keys are rejected.
 - Blank, negative, or non-finite sales amounts are rejected.
 - Zero sales writes a zero-valued PRN. Positive sales with a zero base premium fails that file and group.
 - Output numbers use exactly six decimal places and CRLF line endings.
-- Unchanged PRN files reuse Parquet cache entries. Cache invalidation uses file size, modification time, and parser settings.
+- Unchanged PRN files are skipped on recompile. Skip detection uses file size, modification time, and parser settings.
 - Source PRN files are never modified. Existing output is replaced only after a complete temporary file is written.
 - Stale output files from earlier executions are not deleted automatically.
 - Output replacement is atomic per file, not per run. A failed run may contain newly written files and files left from an earlier execution.

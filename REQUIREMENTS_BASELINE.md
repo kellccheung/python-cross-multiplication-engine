@@ -12,7 +12,7 @@ The v1 program is implemented in this folder. Synthetic sample files sit under `
 
 ## Scope
 
-After Prophet writes base-run PRN files, the engine scales each file to a target sales premium for each Product Code, SPCODE, and projection group. Cash flow stacking and cohort shifting are out of scope for v1. Each output folder is an unstacked scaled profile for that sales group.
+After Prophet writes base-run PRN files, the engine compiles those files to Parquet, then later scales each compiled file to a target sales premium for each Product Code, SPCODE, and projection group. The Settings `Step` value selects `compile` or `scale` for one `run.bat` execution. Cash flow stacking and cohort shifting are out of scope for v1. Each output folder is an unstacked scaled profile for that sales group. Scale reads the compiled Parquet store and does not require the original PRN files to remain.
 
 ## Units rule
 
@@ -55,8 +55,8 @@ The engine treats both numbers as the same unit. It cannot detect a monthly-prem
 - Preserve structural line content. Write Windows CRLF line endings. Byte-identical quoting is not required.
 - Do not delete stale output files automatically.
 - Resolve relative config, input, cache, and output paths against the program root (`run.bat` directory).
-- Use a simple execution lock so two runs cannot write the same output root at once.
 - Keep v1 without post-write numerical reconciliation, as specified.
+- Compile may skip an unchanged PRN when size, modification time, and parser settings still match. Scale does not compare compiled files with original PRNs.
 
 ## Sample files
 

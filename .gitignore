@@ -11,4 +11,3 @@ samples/cache/
 samples/output/
 samples/logs/
 *.tmp
-.cross_multiply.lock
