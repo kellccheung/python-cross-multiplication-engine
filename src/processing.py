@@ -28,9 +28,8 @@ REQUIRED_RUN_COLUMNS = [
     "PRN_Input_Folder",
     "Sales_Workbook",
     "Sales_Sheet",
-    "Output_Root",
 ]
-REQUIRED_GROUP_COLUMNS = ["Run_ID", "Column_Name", "Enabled"]
+REQUIRED_GROUP_COLUMNS = ["Run_ID", "Column_Name", "Enabled", "Output_Path"]
 REQUIRED_SALES_COLUMNS = ["Product_Code", "SPCODE"]
 
 VALID_STEPS = {"compile", "scale"}
@@ -47,14 +46,19 @@ class Settings:
 
 
 @dataclass
+class ProjectionGroup:
+    column_name: str
+    output_path: Path
+
+
+@dataclass
 class RunConfig:
     run_id: str
     enabled: bool
     prn_input_folder: Path
     sales_workbook: Path
     sales_sheet: str
-    output_root: Path
-    groups: list[str]
+    groups: list[ProjectionGroup]
 
 
 @dataclass
@@ -301,8 +305,9 @@ def load_run_configs(config_path: Path, root: Path) -> list[RunConfig]:
     run_index = _header_index(run_rows[0], REQUIRED_RUN_COLUMNS, "Runs")
     group_index = _header_index(group_rows[0], REQUIRED_GROUP_COLUMNS, "Projection_Groups")
 
-    groups_by_run: dict[str, list[str]] = {}
+    groups_by_run: dict[str, list[ProjectionGroup]] = {}
     seen_groups: set[tuple[str, str]] = set()
+    seen_output_paths: dict[Path, tuple[str, str]] = {}
     for row in group_rows[1:]:
         if not row or all(cell is None or str(cell).strip() == "" for cell in row):
             continue
@@ -315,8 +320,28 @@ def load_run_configs(config_path: Path, root: Path) -> list[RunConfig]:
         if key in seen_groups:
             raise ValueError(f"Duplicate projection group {column_name} for run {run_id}")
         seen_groups.add(key)
-        if enabled:
-            groups_by_run.setdefault(run_id, []).append(column_name)
+        if not enabled:
+            continue
+        raw_path = (
+            row[group_index["Output_Path"]]
+            if group_index["Output_Path"] < len(row)
+            else None
+        )
+        if raw_path is None or str(raw_path).strip() == "":
+            raise ValueError(
+                f"Projection_Groups Output_Path is blank for enabled group {column_name} of run {run_id}"
+            )
+        output_path = resolve_path(raw_path, root)
+        previous = seen_output_paths.get(output_path)
+        if previous is not None:
+            raise ValueError(
+                "Enabled projection groups share Output_Path "
+                f"{output_path}: {previous[0]} {previous[1]} and {run_id} {column_name}"
+            )
+        seen_output_paths[output_path] = key
+        groups_by_run.setdefault(run_id, []).append(
+            ProjectionGroup(column_name=column_name, output_path=output_path)
+        )
 
     runs: list[RunConfig] = []
     seen_ids: set[str] = set()
@@ -337,7 +362,6 @@ def load_run_configs(config_path: Path, root: Path) -> list[RunConfig]:
                 prn_input_folder=resolve_path(row[run_index["PRN_Input_Folder"]], root),
                 sales_workbook=resolve_path(row[run_index["Sales_Workbook"]], root),
                 sales_sheet=str(row[run_index["Sales_Sheet"]]).strip(),
-                output_root=resolve_path(row[run_index["Output_Root"]], root),
                 groups=groups_by_run.get(run_id, []),
             )
         )

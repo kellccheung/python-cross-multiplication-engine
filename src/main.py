@@ -158,7 +158,11 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
         return 1, 0
 
     try:
-        sales = load_sales(run.sales_workbook, run.sales_sheet, run.groups)
+        sales = load_sales(
+            run.sales_workbook,
+            run.sales_sheet,
+            [group.column_name for group in run.groups],
+        )
         compiled_files = list_compiled_files(settings.cache_root, run.run_id)
     except Exception as exc:
         add_report_row(
@@ -223,7 +227,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
             continue
 
         for group in run.groups:
-            target_sales = sales.records[key][group]
+            target_sales = sales.records[key][group.column_name]
             try:
                 factor = scaling_factor(target_sales, base_premium)
                 scaled = scale_prn_data(
@@ -231,14 +235,14 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
                     factor=factor,
                     zero_output=target_sales == 0,
                 )
-                destination = run.output_root / group / filename
+                destination = group.output_path / filename
                 write_output_atomic(destination, render_prn(document, scaled))
                 add_report_row(
                     report_rows,
                     SCALE_REPORT_COLUMNS,
                     Run_ID=run.run_id,
                     filename=filename,
-                    projection_group=group,
+                    projection_group=group.column_name,
                     target_sales=target_sales,
                     base_premium=base_premium,
                     scaling_factor="" if factor is None else factor,
@@ -251,7 +255,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
                     SCALE_REPORT_COLUMNS,
                     Run_ID=run.run_id,
                     filename=filename,
-                    projection_group=group,
+                    projection_group=group.column_name,
                     target_sales=target_sales,
                     base_premium=base_premium,
                     status="ERROR",
