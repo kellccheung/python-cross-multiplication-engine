@@ -1,0 +1,302 @@
+"""Focused tests for the cross multiplication engine."""
+
+from __future__ import annotations
+
+import csv
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from openpyxl import Workbook
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
+
+from main import main  # noqa: E402
+from processing import (  # noqa: E402
+    extract_file_key,
+    first_row_premium,
+    load_prn_with_cache,
+    load_sales,
+    read_prn,
+    scale_prn_data,
+    scaling_factor,
+)
+from processing import Settings as ProcessingSettings  # noqa: E402
+
+
+def write_prn(path: Path, product: str, premium: float, extra_value: float = 2.0) -> None:
+    lines = [
+        product,
+        '"!"',
+        "t,OTHER,ANN_PREM_IF_USD_1,AMOUNT",
+        '"*"',
+        f"0.000000,{extra_value:.6f},{premium:.6f},10.000000",
+        f"1.000000,{extra_value:.6f},{premium:.6f},8.000000",
+    ]
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", newline="")
+
+
+def write_sales(path: Path, rows: list[tuple], groups: list[str] | None = None) -> None:
+    groups = groups or ["27Q1", "27Q2"]
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Sales"
+    sheet.append(["Product_Code", "SPCODE", "Product_Name", *groups])
+    for row in rows:
+        sheet.append(list(row))
+    workbook.save(path)
+
+
+def write_config(
+    path: Path,
+    runs: list[tuple],
+    groups: list[tuple],
+    header_row: int = 3,
+    first_data_row: int = 5,
+    cache_root: str = "cache",
+    log_root: str = "logs",
+) -> None:
+    workbook = Workbook()
+    run_sheet = workbook.active
+    run_sheet.title = "Runs"
+    run_sheet.append(
+        [
+            "Run_ID",
+            "Enabled",
+            "PRN_Input_Folder",
+            "Sales_Workbook",
+            "Sales_Sheet",
+            "Output_Root",
+        ]
+    )
+    for row in runs:
+        run_sheet.append(list(row))
+    group_sheet = workbook.create_sheet("Projection_Groups")
+    group_sheet.append(["Run_ID", "Column_Name", "Enabled"])
+    for row in groups:
+        group_sheet.append(list(row))
+    settings = workbook.create_sheet("Settings")
+    settings.append(["Setting", "Value"])
+    settings.append(["Header_Row", header_row])
+    settings.append(["First_Data_Row", first_data_row])
+    settings.append(["Cache_Root", cache_root])
+    settings.append(["Log_Root", log_root])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook.save(path)
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = Path(tempfile.mkdtemp(prefix="cm_test_"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp, ignore_errors=True)
+
+    def test_extract_file_key(self) -> None:
+        self.assertEqual(extract_file_key("C07A2V#1401.PRN"), ("C07A2V", "1401"))
+
+    def test_read_sample_denominator_by_name(self) -> None:
+        sample = ROOT / "samples" / "input" / "SAMPLE_A" / "C07A2V#1401.PRN"
+        document = read_prn(sample, 3, 5)
+        self.assertEqual(document.columns.index("ANN_PREM_IF_USD_1"), 12)
+        self.assertEqual(first_row_premium(document.data), 680.4)
+        self.assertEqual(document.leading_lines[0], "C07A2V")
+        self.assertEqual(document.leading_lines[1], '"!"')
+        self.assertEqual(document.leading_lines[3], '"*"')
+        self.assertEqual(document.data.height, 1213)
+        self.assertEqual(len(document.columns), 168)
+
+    def test_scaling_and_six_decimals(self) -> None:
+        path = self.temp / "C07A2V#1401.PRN"
+        write_prn(path, "C07A2V", 680.4)
+        document = read_prn(path, 3, 5)
+        factor = scaling_factor(100000, 680.4)
+        scaled = scale_prn_data(document.data, factor, zero_output=False)
+        self.assertEqual(scaled["ANN_PREM_IF_USD_1"][0], "100000.000000")
+        self.assertEqual(scaled["AMOUNT"][0], f"{10.0 * factor:.6f}")
+        self.assertEqual(scaled["t"][1], f"{1.0 * factor:.6f}")
+
+    def test_zero_sales_writes_zeros(self) -> None:
+        path = self.temp / "C07A2V#1402.PRN"
+        write_prn(path, "C07A2V", 1250.0)
+        document = read_prn(path, 3, 5)
+        scaled = scale_prn_data(document.data, None, zero_output=True)
+        for column in scaled.columns:
+            self.assertTrue(all(value == "0.000000" for value in scaled[column].to_list()))
+
+    def test_zero_base_premium_fails_positive_sales(self) -> None:
+        with self.assertRaises(ValueError):
+            scaling_factor(100.0, 0.0)
+        self.assertIsNone(scaling_factor(0.0, 0.0))
+
+    def test_cache_reuse_and_invalidation(self) -> None:
+        source = self.temp / "input" / "C07A2V#1401.PRN"
+        source.parent.mkdir()
+        write_prn(source, "C07A2V", 680.4)
+        settings = ProcessingSettings(
+            header_row=3,
+            first_data_row=5,
+            cache_root=self.temp / "cache",
+            log_root=self.temp / "logs",
+        )
+        first, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
+        self.assertFalse(from_cache)
+        second, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
+        self.assertTrue(from_cache)
+        self.assertEqual(first.data["AMOUNT"][0], second.data["AMOUNT"][0])
+
+        time.sleep(0.05)
+        write_prn(source, "C07A2V", 700.0)
+        third, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
+        self.assertFalse(from_cache)
+        self.assertEqual(first_row_premium(third.data), 700.0)
+
+        _, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
+        self.assertTrue(from_cache)
+        shifted = ProcessingSettings(
+            header_row=3,
+            first_data_row=6,
+            cache_root=self.temp / "cache",
+            log_root=self.temp / "logs",
+        )
+        _, from_cache = load_prn_with_cache(source, shifted, shifted.cache_root, "RUN1")
+        self.assertFalse(from_cache)
+
+    def test_sales_reads_cached_formula_result(self) -> None:
+        sales = load_sales(
+            ROOT / "samples" / "sales" / "sales_SAMPLE_A.xlsx",
+            "Sales",
+            ["27Q1", "27Q2"],
+        )
+        self.assertEqual(sales.records[("C07A2V", "1401")]["27Q1"], 100000.0)
+
+    def test_sales_rejects_duplicates_and_negative(self) -> None:
+        sales_path = self.temp / "sales.xlsx"
+        write_sales(
+            sales_path,
+            [
+                ("C07A2V", "1401", "A", 100, 200),
+                ("C07A2V", "1401", "B", 100, 200),
+            ],
+        )
+        with self.assertRaises(ValueError):
+            load_sales(sales_path, "Sales", ["27Q1", "27Q2"])
+
+        write_sales(sales_path, [("C07A2V", "1401", "A", -1, 200)])
+        with self.assertRaises(ValueError):
+            load_sales(sales_path, "Sales", ["27Q1", "27Q2"])
+
+    def _prepare_run_tree(self) -> Path:
+        input_a = self.temp / "input" / "A"
+        input_b = self.temp / "input" / "B"
+        input_a.mkdir(parents=True)
+        input_b.mkdir(parents=True)
+        write_prn(input_a / "C07A2V#1401.PRN", "C07A2V", 680.4)
+        write_prn(input_a / "C07A2V#1402.PRN", "C07A2V", 1250.0)
+        write_prn(input_a / "F00BAD#1701.PRN", "F00BAD", 300.0)
+        write_prn(input_b / "D12B9K#1501.PRN", "D12B9K", 540.25, extra_value=3.0)
+        write_sales(
+            self.temp / "sales_a.xlsx",
+            [
+                ("C07A2V", "1401", "A", 100000, 80000),
+                ("C07A2V", "1402", "B", 0, 25000),
+                ("E99Z1A", "1601", "Sales only", 12000, 9000),
+            ],
+        )
+        write_sales(
+            self.temp / "sales_b.xlsx",
+            [("D12B9K", "1501", "C", 50000, 45000)],
+        )
+        config = self.temp / "config" / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                ("RUN_A", True, str(input_a), str(self.temp / "sales_a.xlsx"), "Sales", str(self.temp / "output" / "RUN_A")),
+                ("RUN_B", True, str(input_b), str(self.temp / "sales_b.xlsx"), "Sales", str(self.temp / "output" / "RUN_B")),
+            ],
+            groups=[
+                ("RUN_A", "27Q1", True),
+                ("RUN_A", "27Q2", True),
+                ("RUN_B", "27Q1", True),
+            ],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+        )
+        return config
+
+    def test_error_continuation_and_multi_run_isolation(self) -> None:
+        config = self._prepare_run_tree()
+        # Point PROGRAM_ROOT-relative resolution at absolute paths already stored.
+        exit_code = main([str(config)])
+        self.assertEqual(exit_code, 1)
+
+        out_a_q1 = self.temp / "output" / "RUN_A" / "27Q1" / "C07A2V#1401.PRN"
+        out_a_zero = self.temp / "output" / "RUN_A" / "27Q1" / "C07A2V#1402.PRN"
+        out_b = self.temp / "output" / "RUN_B" / "27Q1" / "D12B9K#1501.PRN"
+        missing = self.temp / "output" / "RUN_A" / "27Q1" / "F00BAD#1701.PRN"
+        self.assertTrue(out_a_q1.is_file())
+        self.assertTrue(out_a_zero.is_file())
+        self.assertTrue(out_b.is_file())
+        self.assertFalse(missing.exists())
+
+        lines = out_a_q1.read_text(encoding="utf-8").splitlines()
+        header = lines[2].split(",")
+        first = lines[4].split(",")
+        self.assertEqual(first[header.index("ANN_PREM_IF_USD_1")], "100000.000000")
+        self.assertEqual(lines[0], "C07A2V")
+        self.assertEqual(lines[1], '"!"')
+        self.assertEqual(lines[3], '"*"')
+
+        zero_lines = out_a_zero.read_text(encoding="utf-8").splitlines()
+        zero_first = zero_lines[4].split(",")
+        self.assertTrue(all(value == "0.000000" for value in zero_first))
+
+        reports = list((self.temp / "logs").glob("run_*.csv"))
+        self.assertEqual(len(reports), 1)
+        with reports[0].open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        statuses = {row["status"] for row in rows}
+        self.assertIn("ERROR", statuses)
+        self.assertIn("WARNING", statuses)
+        self.assertIn("OK", statuses)
+        run_ids = {row["Run_ID"] for row in rows if row["status"] == "OK"}
+        self.assertEqual(run_ids, {"RUN_A", "RUN_B"})
+
+    def test_warning_only_exit_code_zero(self) -> None:
+        input_a = self.temp / "input"
+        input_a.mkdir()
+        write_prn(input_a / "C07A2V#1401.PRN", "C07A2V", 680.4)
+        write_sales(
+            self.temp / "sales.xlsx",
+            [
+                ("C07A2V", "1401", "A", 100000, 80000),
+                ("E99Z1A", "1601", "Sales only", 12000, 9000),
+            ],
+        )
+        config = self.temp / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                (
+                    "RUN_A",
+                    True,
+                    str(input_a),
+                    str(self.temp / "sales.xlsx"),
+                    "Sales",
+                    str(self.temp / "output"),
+                )
+            ],
+            groups=[("RUN_A", "27Q1", True)],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+        )
+        self.assertEqual(main([str(config)]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
