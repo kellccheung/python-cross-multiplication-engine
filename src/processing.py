@@ -18,7 +18,6 @@ from utils import (
     parse_enabled,
     parse_finite_number,
     resolve_path,
-    try_finite_number,
 )
 
 PREMIUM_COLUMN = "ANN_PREM_IF_USD_1"
@@ -33,7 +32,7 @@ REQUIRED_GROUP_COLUMNS = ["Run_ID", "Column_Name", "Enabled", "Output_Path"]
 REQUIRED_SALES_COLUMNS = ["Product_Code", "SPCODE"]
 
 VALID_STEPS = {"compile", "scale"}
-CACHE_FORMAT = 2
+CACHE_FORMAT = 3
 
 
 @dataclass
@@ -63,24 +62,15 @@ class RunConfig:
 
 @dataclass
 class PrnDocument:
-    source_path: Path
     leading_lines: list[str]
-    header_line: str
     columns: list[str]
     data: pl.DataFrame
     trailing_lines: list[str]
 
 
 @dataclass
-class SalesTable:
-    records: dict[tuple[str, str], dict[str, float]]
-    keys: set[tuple[str, str]]
-
-
-@dataclass
 class CompiledFile:
     filename: str
-    source_path: Path
     parquet_path: Path
     structure_path: Path
 
@@ -171,9 +161,7 @@ def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
     if premium is None:
         raise ValueError(f"First data row {PREMIUM_COLUMN} is not a finite number")
     return PrnDocument(
-        source_path=path,
         leading_lines=leading_lines,
-        header_line=header_line,
         columns=columns,
         data=data,
         trailing_lines=trailing_lines,
@@ -183,7 +171,16 @@ def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
 def first_row_premium(data: pl.DataFrame) -> float | None:
     if data.height == 0 or PREMIUM_COLUMN not in data.columns:
         return None
-    return try_finite_number(data[PREMIUM_COLUMN][0])
+    value = data[PREMIUM_COLUMN][0]
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def require_float64_columns(data: pl.DataFrame) -> None:
@@ -373,7 +370,9 @@ def load_run_configs(config_path: Path, root: Path) -> list[RunConfig]:
     return runs
 
 
-def load_sales(workbook_path: Path, sheet_name: str, groups: list[str]) -> SalesTable:
+def load_sales(
+    workbook_path: Path, sheet_name: str, groups: list[str]
+) -> dict[tuple[str, str], dict[str, float]]:
     if workbook_path.suffix.lower() != ".xlsx":
         raise ValueError(f"Sales workbook must be .xlsx: {workbook_path}")
     if not workbook_path.is_file():
@@ -408,10 +407,10 @@ def load_sales(workbook_path: Path, sheet_name: str, groups: list[str]) -> Sales
                 )
             amounts[group] = amount
         records[key] = amounts
-    return SalesTable(records=records, keys=set(records))
+    return records
 
 
-def cache_paths(cache_root: Path, run_id: str, filename: str) -> tuple[Path, Path, Path]:
+def compiled_paths(cache_root: Path, run_id: str, filename: str) -> tuple[Path, Path, Path]:
     run_cache = cache_root / run_id
     parquet_path = run_cache / f"{filename}.parquet"
     structure_path = run_cache / f"{filename}.structure.json"
@@ -443,7 +442,7 @@ def source_signature(path: Path) -> tuple[int, int]:
     return stat.st_size, stat.st_mtime_ns
 
 
-def cache_is_current(
+def compiled_is_current(
     entry: dict | None,
     path: Path,
     header_row: int,
@@ -465,17 +464,14 @@ def cache_is_current(
     )
 
 
-def write_cache(document: PrnDocument, parquet_path: Path, structure_path: Path) -> None:
+def write_compiled_prn(document: PrnDocument, parquet_path: Path, structure_path: Path) -> None:
     parquet_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_parquet = parquet_path.with_suffix(".parquet.tmp")
     tmp_structure = structure_path.with_suffix(".json.tmp")
     document.data.write_parquet(tmp_parquet)
     structure = {
         "leading_lines": document.leading_lines,
-        "header_line": document.header_line,
-        "columns": document.columns,
         "trailing_lines": document.trailing_lines,
-        "source_name": document.source_path.name,
     }
     with tmp_structure.open("w", encoding="utf-8") as handle:
         json.dump(structure, handle, indent=2)
@@ -484,30 +480,17 @@ def write_cache(document: PrnDocument, parquet_path: Path, structure_path: Path)
     os.replace(tmp_structure, structure_path)
 
 
-def read_cache(source_path: Path, parquet_path: Path, structure_path: Path) -> PrnDocument:
-    with structure_path.open("r", encoding="utf-8") as handle:
-        structure = json.load(handle)
-    data = pl.read_parquet(parquet_path)
-    return PrnDocument(
-        source_path=source_path,
-        leading_lines=list(structure["leading_lines"]),
-        header_line=structure["header_line"],
-        columns=list(structure["columns"]),
-        data=data,
-        trailing_lines=list(structure["trailing_lines"]),
-    )
-
-
 def compile_prn(
     path: Path,
     settings: Settings,
-    cache_root: Path,
     run_id: str,
 ) -> bool:
-    parquet_path, structure_path, manifest_path = cache_paths(cache_root, run_id, path.name)
+    parquet_path, structure_path, manifest_path = compiled_paths(
+        settings.cache_root, run_id, path.name
+    )
     manifest = load_manifest(manifest_path)
     entry = manifest.get("files", {}).get(str(path))
-    if cache_is_current(
+    if compiled_is_current(
         entry,
         path,
         settings.header_row,
@@ -518,7 +501,7 @@ def compile_prn(
         return True
 
     document = read_prn(path, settings.header_row, settings.first_data_row)
-    write_cache(document, parquet_path, structure_path)
+    write_compiled_prn(document, parquet_path, structure_path)
     size, mtime_ns = source_signature(path)
     manifest.setdefault("files", {})[str(path)] = {
         "source_path": str(path),
@@ -539,9 +522,16 @@ def compile_prn(
 def load_compiled_prn(compiled: CompiledFile) -> PrnDocument:
     if not compiled.parquet_path.is_file() or not compiled.structure_path.is_file():
         raise ValueError(f"Compiled files are missing for {compiled.filename}")
-    document = read_cache(compiled.source_path, compiled.parquet_path, compiled.structure_path)
-    require_float64_columns(document.data)
-    return document
+    with compiled.structure_path.open("r", encoding="utf-8") as handle:
+        structure = json.load(handle)
+    data = pl.read_parquet(compiled.parquet_path)
+    require_float64_columns(data)
+    return PrnDocument(
+        leading_lines=list(structure["leading_lines"]),
+        columns=list(data.columns),
+        data=data,
+        trailing_lines=list(structure["trailing_lines"]),
+    )
 
 
 def list_compiled_files(cache_root: Path, run_id: str) -> list[CompiledFile]:
@@ -553,14 +543,12 @@ def list_compiled_files(cache_root: Path, run_id: str) -> list[CompiledFile]:
     for key, entry in manifest.get("files", {}).items():
         if not isinstance(entry, dict) or entry.get("status") != "ok":
             continue
-        source_path = Path(str(entry.get("source_path") or key))
-        filename = str(entry.get("filename") or source_path.name)
+        filename = str(entry.get("filename") or Path(str(key)).name)
         parquet_path = Path(str(entry.get("parquet") or ""))
         structure_path = Path(str(entry.get("structure") or ""))
         compiled_files.append(
             CompiledFile(
                 filename=filename,
-                source_path=source_path,
                 parquet_path=parquet_path,
                 structure_path=structure_path,
             )

@@ -53,7 +53,7 @@ def add_report_row(
 
 
 def collect_unique_keys(
-    named_items: list[tuple[str, Path | None]],
+    filenames: list[str],
     run_id: str,
     report_rows: list[dict[str, object]],
     columns: list[str],
@@ -62,7 +62,7 @@ def collect_unique_keys(
     errors = 0
     keys_to_names: dict[tuple[str, str], list[str]] = {}
     valid_items: list[tuple[str, tuple[str, str]]] = []
-    for filename, _path in named_items:
+    for filename in filenames:
         try:
             key = extract_file_key(filename)
         except ValueError as exc:
@@ -111,7 +111,7 @@ def compile_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[in
         return 1, 0
 
     valid_files, key_errors = collect_unique_keys(
-        [(path.name, path) for path in prn_files],
+        [path.name for path in prn_files],
         run.run_id,
         report_rows,
         COMPILE_REPORT_COLUMNS,
@@ -123,7 +123,7 @@ def compile_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[in
     for filename, _key in valid_files:
         path = files_by_name[filename]
         try:
-            skipped = compile_prn(path, settings, settings.cache_root, run.run_id)
+            skipped = compile_prn(path, settings, run.run_id)
             add_report_row(
                 report_rows,
                 COMPILE_REPORT_COLUMNS,
@@ -175,7 +175,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
         return 1, 0
 
     valid_files, key_errors = collect_unique_keys(
-        [(item.filename, None) for item in compiled_files],
+        [item.filename for item in compiled_files],
         run.run_id,
         report_rows,
         SCALE_REPORT_COLUMNS,
@@ -185,7 +185,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
     compiled_by_name = {item.filename: item for item in compiled_files}
 
     matched_keys = {key for _, key in valid_files}
-    for key in sorted(sales.keys - matched_keys):
+    for key in sorted(sales.keys() - matched_keys):
         warnings += 1
         add_report_row(
             report_rows,
@@ -198,7 +198,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
         )
 
     for filename, key in valid_files:
-        if key not in sales.records:
+        if key not in sales:
             errors += 1
             add_report_row(
                 report_rows,
@@ -227,7 +227,7 @@ def scale_run(run, settings, report_rows: list[dict[str, object]]) -> tuple[int,
             continue
 
         for group in run.groups:
-            target_sales = sales.records[key][group.column_name]
+            target_sales = sales[key][group.column_name]
             try:
                 factor = scaling_factor(target_sales, base_premium)
                 scaled = scale_prn_data(

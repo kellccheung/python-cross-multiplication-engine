@@ -188,15 +188,15 @@ class EngineTests(unittest.TestCase):
             log_root=self.temp / "logs",
             step="compile",
         )
-        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertFalse(compile_prn(source, settings, "RUN1"))
         compiled = pl.read_parquet(settings.cache_root / "RUN1" / "C07A2V#1401.PRN.parquet")
         self.assertTrue(all(dtype == pl.Float64 for dtype in compiled.schema.values()))
-        self.assertTrue(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertTrue(compile_prn(source, settings, "RUN1"))
 
         time.sleep(0.05)
         write_prn(source, "C07A2V", 700.0)
-        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
-        self.assertTrue(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertFalse(compile_prn(source, settings, "RUN1"))
+        self.assertTrue(compile_prn(source, settings, "RUN1"))
 
         shifted = ProcessingSettings(
             header_row=3,
@@ -205,7 +205,7 @@ class EngineTests(unittest.TestCase):
             log_root=self.temp / "logs",
             step="compile",
         )
-        self.assertFalse(compile_prn(source, shifted, shifted.cache_root, "RUN1"))
+        self.assertFalse(compile_prn(source, shifted, "RUN1"))
 
     def test_compile_rebuilds_old_string_cache(self) -> None:
         source = self.temp / "input" / "C07A2V#1401.PRN"
@@ -218,7 +218,7 @@ class EngineTests(unittest.TestCase):
             log_root=self.temp / "logs",
             step="compile",
         )
-        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertFalse(compile_prn(source, settings, "RUN1"))
         parquet_path = settings.cache_root / "RUN1" / "C07A2V#1401.PRN.parquet"
         manifest_path = settings.cache_root / "RUN1" / "manifest.json"
         string_frame = pl.DataFrame(
@@ -235,12 +235,12 @@ class EngineTests(unittest.TestCase):
         entry.pop("cache_format", None)
         write_manifest(manifest_path, manifest)
 
-        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertFalse(compile_prn(source, settings, "RUN1"))
         rebuilt = pl.read_parquet(parquet_path)
         self.assertTrue(all(dtype == pl.Float64 for dtype in rebuilt.schema.values()))
         rebuilt_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         rebuilt_entry = next(iter(rebuilt_manifest["files"].values()))
-        self.assertEqual(rebuilt_entry["cache_format"], 2)
+        self.assertEqual(rebuilt_entry["cache_format"], 3)
 
     def test_scale_rejects_non_numeric_parquet(self) -> None:
         input_a = self.temp / "input"
@@ -284,7 +284,7 @@ class EngineTests(unittest.TestCase):
             "Sales",
             ["27Q1", "27Q2"],
         )
-        self.assertEqual(sales.records[("C07A2V", "1401")]["27Q1"], 100000.0)
+        self.assertEqual(sales[("C07A2V", "1401")]["27Q1"], 100000.0)
 
     def test_sales_rejects_duplicates_and_negative(self) -> None:
         sales_path = self.temp / "sales.xlsx"
