@@ -5,7 +5,7 @@ These files are invented from the requirements. They are not Prophet production 
 Regenerate them with:
 
 ```bat
-python samples\generate_samples.py
+.venv\Scripts\python.exe samples\generate_samples.py
 ```
 
 Paths in `config/config.xlsx` are relative to this `samples` folder.

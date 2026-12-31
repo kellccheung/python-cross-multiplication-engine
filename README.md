@@ -13,10 +13,10 @@ Sales amounts must use the same annualized USD premium measure as `ANN_PREM_IF_U
 From Command Prompt in the program folder:
 
 ```bat
-python -m pip install -r requirements.txt
+setup.bat
 ```
 
-Python 3.12 or later is expected. The launcher uses `python` from `PATH`.
+Python 3.12 or later is expected. `setup.bat` creates a local virtual environment in `.venv` and installs `requirements.txt` into it. `run.bat` uses `.venv\Scripts\python.exe`.
 
 ## Configuration
 
@@ -33,6 +33,8 @@ Relative paths resolve from the program folder, which is the folder that contain
 Recalculate and save each sales workbook in Excel before running. The program reads cached formula results and does not recalculate Excel.
 
 ## Run
+
+Run `setup.bat` first. `run.bat` uses the `.venv` interpreter and exits if that environment is missing.
 
 ```bat
 run.bat
@@ -60,7 +62,7 @@ The sample run is expected to finish as `FAILED` because `F00BAD#1701.PRN` has n
 ## Tests
 
 ```bat
-python -m unittest discover -s tests -v
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 ## Operating rules used in v1
