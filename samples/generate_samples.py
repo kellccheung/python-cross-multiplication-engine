@@ -184,7 +184,6 @@ def write_config_workbook(path: Path) -> None:
             "PRN_Input_Folder",
             "Sales_Workbook",
             "Sales_Sheet",
-            "Output_Root",
         ]
     )
     runs.append(
@@ -194,7 +193,6 @@ def write_config_workbook(path: Path) -> None:
             "input/SAMPLE_A",
             "sales/sales_SAMPLE_A.xlsx",
             "Sales",
-            "output/SAMPLE_A",
         ]
     )
     runs.append(
@@ -204,7 +202,6 @@ def write_config_workbook(path: Path) -> None:
             "input/SAMPLE_B",
             "sales/sales_SAMPLE_B.xlsx",
             "Sales",
-            "output/SAMPLE_B",
         ]
     )
     runs.append(
@@ -214,19 +211,18 @@ def write_config_workbook(path: Path) -> None:
             "input/SAMPLE_A",
             "sales/sales_SAMPLE_A.xlsx",
             "Sales",
-            "output/SAMPLE_OFF",
         ]
     )
     style_header(runs)
     autosize(runs)
 
     groups = workbook.create_sheet("Projection_Groups")
-    groups.append(["Run_ID", "Column_Name", "Enabled"])
-    groups.append(["SAMPLE_A", "27Q1", True])
-    groups.append(["SAMPLE_A", "27Q2", True])
-    groups.append(["SAMPLE_A", "27Q3", False])
-    groups.append(["SAMPLE_B", "27Q1", True])
-    groups.append(["SAMPLE_OFF", "27Q1", True])
+    groups.append(["Run_ID", "Column_Name", "Enabled", "Output_Path"])
+    groups.append(["SAMPLE_A", "27Q1", True, "output/27Q1/SAMPLE_A"])
+    groups.append(["SAMPLE_A", "27Q2", True, "output/27Q2/SAMPLE_A"])
+    groups.append(["SAMPLE_A", "27Q3", False, "output/27Q3/SAMPLE_A"])
+    groups.append(["SAMPLE_B", "27Q1", True, "output/27Q1/SAMPLE_B"])
+    groups.append(["SAMPLE_OFF", "27Q1", True, "output/27Q1/SAMPLE_OFF"])
     style_header(groups)
     autosize(groups)
 

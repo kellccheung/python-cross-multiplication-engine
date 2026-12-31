@@ -24,13 +24,15 @@ Default config file: `config\config.xlsx`
 
 | Sheet | Purpose |
 |-------|---------|
-| Runs | One row per Prophet run: `Run_ID`, `Enabled`, `PRN_Input_Folder`, `Sales_Workbook`, `Sales_Sheet`, `Output_Root` |
-| Projection_Groups | Enabled sales columns for each run: `Run_ID`, `Column_Name`, `Enabled` |
+| Runs | One row per Prophet run: `Run_ID`, `Enabled`, `PRN_Input_Folder`, `Sales_Workbook`, `Sales_Sheet` |
+| Projection_Groups | Sales columns for each run: `Run_ID`, `Column_Name`, `Enabled`, `Output_Path` |
 | Settings | `Header_Row`, `First_Data_Row`, `Cache_Root`, `Log_Root`, `Step` |
 
 `Step` is required and must be `compile` or `scale`. One `run.bat` execution performs only the selected step for every enabled run.
 
 Relative paths resolve from the program folder, which is the folder that contains `run.bat`.
+
+Each enabled projection group writes its scaled PRN files into the folder named by that row's `Output_Path`. The program does not append the group name or the run id. Example folders: `output\27Q1\SAMPLE_A`, `output\27Q2\SAMPLE_A`, `output\27Q1\SAMPLE_B`.
 
 Recalculate and save each sales workbook in Excel before running. The program reads cached formula results and does not recalculate Excel.
 

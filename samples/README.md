@@ -41,7 +41,7 @@ Columns: `Product_Code`, `SPCODE`, `Product_Name`, `Issue_Year`, `27Q1`, `27Q2`,
 `config/config.xlsx` follows the proposed schema:
 
 - `Runs`: `SAMPLE_A` and `SAMPLE_B` enabled, `SAMPLE_OFF` disabled.
-- `Projection_Groups`: `27Q1` and `27Q2` enabled for `SAMPLE_A`; `27Q3` disabled.
+- `Projection_Groups`: `27Q1` and `27Q2` enabled for `SAMPLE_A`; `27Q3` disabled. Each row names its own `Output_Path`, for example `output/27Q1/SAMPLE_A` and `output/27Q1/SAMPLE_B`.
 - `Settings`: `Header_Row=3`, `First_Data_Row=5`, `Cache_Root=cache`, `Log_Root=logs`, `Step=compile`.
 
 Run compile first. Then set `Step` to `scale` to apply the sales workbooks. Scale reads the compiled files under `cache\` and does not need the original PRN files.

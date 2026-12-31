@@ -77,13 +77,12 @@ def write_config(
             "PRN_Input_Folder",
             "Sales_Workbook",
             "Sales_Sheet",
-            "Output_Root",
         ]
     )
     for row in runs:
         run_sheet.append(list(row))
     group_sheet = workbook.create_sheet("Projection_Groups")
-    group_sheet.append(["Run_ID", "Column_Name", "Enabled"])
+    group_sheet.append(["Run_ID", "Column_Name", "Enabled", "Output_Path"])
     for row in groups:
         group_sheet.append(list(row))
     settings = workbook.create_sheet("Settings")
@@ -258,10 +257,9 @@ class EngineTests(unittest.TestCase):
                     str(input_a),
                     str(self.temp / "sales.xlsx"),
                     "Sales",
-                    str(self.temp / "output"),
                 )
             ],
-            groups=[("RUN_A", "27Q1", True)],
+            groups=[("RUN_A", "27Q1", True, str(self.temp / "output"))],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
             step="compile",
@@ -278,7 +276,7 @@ class EngineTests(unittest.TestCase):
         ).write_parquet(parquet_path)
         set_config_step(config, "scale")
         self.assertEqual(main([str(config)]), 1)
-        self.assertFalse((self.temp / "output" / "27Q1" / "C07A2V#1401.PRN").exists())
+        self.assertFalse((self.temp / "output" / "C07A2V#1401.PRN").exists())
 
     def test_sales_reads_cached_formula_result(self) -> None:
         sales = load_sales(
@@ -329,13 +327,13 @@ class EngineTests(unittest.TestCase):
         write_config(
             config,
             runs=[
-                ("RUN_A", True, str(input_a), str(self.temp / "sales_a.xlsx"), "Sales", str(self.temp / "output" / "RUN_A")),
-                ("RUN_B", True, str(input_b), str(self.temp / "sales_b.xlsx"), "Sales", str(self.temp / "output" / "RUN_B")),
+                ("RUN_A", True, str(input_a), str(self.temp / "sales_a.xlsx"), "Sales"),
+                ("RUN_B", True, str(input_b), str(self.temp / "sales_b.xlsx"), "Sales"),
             ],
             groups=[
-                ("RUN_A", "27Q1", True),
-                ("RUN_A", "27Q2", True),
-                ("RUN_B", "27Q1", True),
+                ("RUN_A", "27Q1", True, str(self.temp / "output" / "27Q1" / "RUN_A")),
+                ("RUN_A", "27Q2", True, str(self.temp / "output" / "27Q2" / "RUN_A")),
+                ("RUN_B", "27Q1", True, str(self.temp / "output" / "27Q1" / "RUN_B")),
             ],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
@@ -351,14 +349,17 @@ class EngineTests(unittest.TestCase):
         exit_code = main([str(config)])
         self.assertEqual(exit_code, 1)
 
-        out_a_q1 = self.temp / "output" / "RUN_A" / "27Q1" / "C07A2V#1401.PRN"
-        out_a_zero = self.temp / "output" / "RUN_A" / "27Q1" / "C07A2V#1402.PRN"
-        out_b = self.temp / "output" / "RUN_B" / "27Q1" / "D12B9K#1501.PRN"
-        missing = self.temp / "output" / "RUN_A" / "27Q1" / "F00BAD#1701.PRN"
+        out_a_q1 = self.temp / "output" / "27Q1" / "RUN_A" / "C07A2V#1401.PRN"
+        out_a_q2 = self.temp / "output" / "27Q2" / "RUN_A" / "C07A2V#1401.PRN"
+        out_a_zero = self.temp / "output" / "27Q1" / "RUN_A" / "C07A2V#1402.PRN"
+        out_b = self.temp / "output" / "27Q1" / "RUN_B" / "D12B9K#1501.PRN"
+        missing = self.temp / "output" / "27Q1" / "RUN_A" / "F00BAD#1701.PRN"
         self.assertTrue(out_a_q1.is_file())
+        self.assertTrue(out_a_q2.is_file())
         self.assertTrue(out_a_zero.is_file())
         self.assertTrue(out_b.is_file())
         self.assertFalse(missing.exists())
+        self.assertFalse((self.temp / "output" / "RUN_A" / "27Q1").exists())
 
         lines = out_a_q1.read_text(encoding="utf-8").splitlines()
         header = lines[2].split(",")
@@ -404,10 +405,9 @@ class EngineTests(unittest.TestCase):
                     str(input_a),
                     str(self.temp / "sales.xlsx"),
                     "Sales",
-                    str(self.temp / "output"),
                 )
             ],
-            groups=[("RUN_A", "27Q1", True)],
+            groups=[("RUN_A", "27Q1", True, str(self.temp / "output"))],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
             step="compile",
@@ -431,16 +431,15 @@ class EngineTests(unittest.TestCase):
                     str(input_a),
                     str(self.temp / "sales.xlsx"),
                     "Sales",
-                    str(self.temp / "output"),
                 )
             ],
-            groups=[("RUN_A", "27Q1", True)],
+            groups=[("RUN_A", "27Q1", True, str(self.temp / "output"))],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
             step="scale",
         )
         self.assertEqual(main([str(config)]), 1)
-        self.assertFalse((self.temp / "output" / "27Q1" / "C07A2V#1401.PRN").exists())
+        self.assertFalse((self.temp / "output" / "C07A2V#1401.PRN").exists())
 
     def test_scale_succeeds_after_prn_files_are_deleted(self) -> None:
         input_a = self.temp / "input"
@@ -458,10 +457,9 @@ class EngineTests(unittest.TestCase):
                     str(input_a),
                     str(self.temp / "sales.xlsx"),
                     "Sales",
-                    str(self.temp / "output"),
                 )
             ],
-            groups=[("RUN_A", "27Q1", True)],
+            groups=[("RUN_A", "27Q1", True, str(self.temp / "output"))],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
             step="compile",
@@ -471,7 +469,7 @@ class EngineTests(unittest.TestCase):
         input_a.rmdir()
         set_config_step(config, "scale")
         self.assertEqual(main([str(config)]), 0)
-        output = self.temp / "output" / "27Q1" / "C07A2V#1401.PRN"
+        output = self.temp / "output" / "C07A2V#1401.PRN"
         self.assertTrue(output.is_file())
         lines = output.read_text(encoding="utf-8").splitlines()
         header = lines[2].split(",")
@@ -489,10 +487,9 @@ class EngineTests(unittest.TestCase):
                     str(self.temp / "input"),
                     str(self.temp / "sales.xlsx"),
                     "Sales",
-                    str(self.temp / "output"),
                 )
             ],
-            groups=[("RUN_A", "27Q1", True)],
+            groups=[("RUN_A", "27Q1", True, str(self.temp / "output"))],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
             step=None,
@@ -508,15 +505,61 @@ class EngineTests(unittest.TestCase):
                     str(self.temp / "input"),
                     str(self.temp / "sales.xlsx"),
                     "Sales",
-                    str(self.temp / "output"),
                 )
             ],
-            groups=[("RUN_A", "27Q1", True)],
+            groups=[("RUN_A", "27Q1", True, str(self.temp / "output"))],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
             step="both",
         )
         self.assertEqual(main([str(config)]), 1)
+
+    def test_group_output_paths_are_independent(self) -> None:
+        input_a = self.temp / "input" / "A"
+        input_b = self.temp / "input" / "B"
+        input_a.mkdir(parents=True)
+        input_b.mkdir(parents=True)
+        write_prn(input_a / "C07A2V#1401.PRN", "C07A2V", 680.4)
+        write_prn(input_b / "D12B9K#1501.PRN", "D12B9K", 540.25)
+        write_sales(
+            self.temp / "sales_a.xlsx",
+            [("C07A2V", "1401", "A", 100000, 80000)],
+        )
+        write_sales(
+            self.temp / "sales_b.xlsx",
+            [("D12B9K", "1501", "C", 50000, 45000)],
+        )
+        config = self.temp / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                ("RUN_A", True, str(input_a), str(self.temp / "sales_a.xlsx"), "Sales"),
+                ("RUN_B", True, str(input_b), str(self.temp / "sales_b.xlsx"), "Sales"),
+            ],
+            groups=[
+                ("RUN_A", "27Q1", True, str(self.temp / "output" / "27Q1" / "RUN_A")),
+                ("RUN_A", "27Q2", True, str(self.temp / "output" / "27Q2" / "RUN_A")),
+                ("RUN_B", "27Q1", True, str(self.temp / "output" / "27Q1" / "RUN_B")),
+            ],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+            step="compile",
+        )
+        self.assertEqual(main([str(config)]), 0)
+        set_config_step(config, "scale")
+        self.assertEqual(main([str(config)]), 0)
+        self.assertTrue(
+            (self.temp / "output" / "27Q1" / "RUN_A" / "C07A2V#1401.PRN").is_file()
+        )
+        self.assertTrue(
+            (self.temp / "output" / "27Q2" / "RUN_A" / "C07A2V#1401.PRN").is_file()
+        )
+        self.assertTrue(
+            (self.temp / "output" / "27Q1" / "RUN_B" / "D12B9K#1501.PRN").is_file()
+        )
+        self.assertFalse(
+            (self.temp / "output" / "27Q1" / "RUN_A" / "27Q1").exists()
+        )
 
 
 if __name__ == "__main__":

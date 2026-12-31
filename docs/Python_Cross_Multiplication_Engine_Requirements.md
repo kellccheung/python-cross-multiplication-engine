@@ -41,7 +41,7 @@ Cash flow stacking, cohort shifting, output numerical reconciliation, automatic 
 | SALES-002 | Match rows using Product Code and SPCODE; support multiple target-sales projection group columns such as `27Q1` and `27Q2`. |
 | SALES-003 | Select projection group columns explicitly in Excel configuration by header name; do not infer every numeric column as a group. |
 | SALES-004 | Read cached results of Excel formula cells. User recalculates and saves workbook in Excel before execution; Python does not recalculate. |
-| SALES-005 | Support a variable number of enabled projection groups; output folder names equal the selected column headers. |
+| SALES-005 | Support a variable number of enabled projection groups; each enabled group names its own output folder in configuration. |
 
 **Illustrative sales table:**  
 `Product_Code` | `SPCODE` | `27Q1` | `27Q2`, with one row per composite key. Other descriptive columns may exist and are ignored unless explicitly configured.
@@ -59,7 +59,7 @@ Cash flow stacking, cohort shifting, output numerical reconciliation, automatic 
 | CM-003  | Multiply every numerical column in every data row by the same file/group scaling factor. |
 | CM-004  | If target sales premium is zero, generate a PRN output file with all numerical values equal to zero. |
 | CM-005  | Write exactly six decimal places for each output numerical value. |
-| OUT-001 | Create a separate folder for each enabled projection group; use the exact group header as folder name and preserve each original PRN filename. |
+| OUT-001 | Write each enabled projection group's PRN files into the `Output_Path` named on that group row, and preserve each original PRN filename. |
 | OUT-002 | Overwrite existing output files safely: write a temporary file in the destination directory, close it, then use `os.replace()`. Never modify source files. |
 
 For product \( p \), SPCODE \( s \), group \( g \), projection row \( t \) and numeric column \( c \):
@@ -83,7 +83,7 @@ The first output `ANN_PREM_IF_USD_1` value is `100000.000000` after formatting.
 
 ## 4. Multiple runs and folder structure
 
-Each configured Prophet run is processed independently and may use a different sales workbook and output root. A `Run_ID` identifies the job in configuration and reporting.
+Each configured Prophet run is processed independently and may use a different sales workbook. Each enabled projection group may use a different output folder. A `Run_ID` identifies the job in configuration and reporting.
 
 **Example proposed layout:**
 
@@ -99,8 +99,8 @@ CrossMultiplication/
 ├── cache/
 │   └── <Run_ID>/
 ├── output/
-│   └── <Run_ID>/
-│       └── <Projection_Group>/
+│   └── <Projection_Group>/
+│       └── <Run_ID>/
 │           └── <Original_Filename>
 └── logs/
 ```
@@ -113,8 +113,8 @@ The folder layout and three-file module split are recommendations, not rigid req
 
 | Worksheet         | Columns / settings                                              | Purpose |
 |-------------------|-----------------------------------------------------------------|---------|
-| Runs              | Run_ID, Enabled, PRN_Input_Folder, Sales_Workbook, Sales_Sheet, Output_Root | Define independent processing jobs and input locations. |
-| Projection_Groups | Run_ID, Column_Name, Enabled                                    | Explicitly select sales columns for each run. |
+| Runs              | Run_ID, Enabled, PRN_Input_Folder, Sales_Workbook, Sales_Sheet | Define independent processing jobs and input locations. |
+| Projection_Groups | Run_ID, Column_Name, Enabled, Output_Path                       | Explicitly select sales columns for each run and name each group's output folder. |
 | Settings          | Header_Row=3, First_Data_Row=5, Cache_Root, Log_Root            | Shared defaults; no unnecessary tuning controls. |
 
 **Default config path:** `config/config.xlsx` relative to `run.bat`. Resolve relative paths against the program root (proposed). Use exact column header matching. Configuration must validate unique `Run_ID` values and enabled groups before processing (proposed).
@@ -155,7 +155,7 @@ Cache detection by size/mtime is an agreed initial design, not cryptographic ver
 | LOG-001 | Each execution                                | Write timestamped CSV report with Run_ID, filename, projection group, target sales, base premium, scaling factor, status and error message. |
 | LOG-002 | Warnings only                                 | Overall status SUCCESS_WITH_WARNINGS; BAT exit code 0. |
 
-Output replacement is atomic per file, not per run. A failed run may contain a mixture of newly written and previous outputs; the execution summary must make this clear. Protect source data and avoid simultaneous writers to the same output root (simple execution lock recommended).
+Output replacement is atomic per file, not per run. A failed run may contain a mixture of newly written and previous outputs; the execution summary must make this clear. Protect source data and avoid simultaneous writers to the same output folder (simple execution lock recommended).
 
 ---
 
@@ -164,8 +164,8 @@ Output replacement is atomic per file, not per run. A failed run may contain a m
 - For sample file `C07A2V#1401`, the denominator is read from the first data row by `ANN_PREM_IF_USD_1` name, regardless of its column position.
 - Every numerical value is scaled using one factor per PRN file and projection group; output has six decimal places.
 - A zero sales target produces a file with all numerical data values zero and unchanged structural lines.
-- Each enabled sales group has its own folder, with original PRN filenames preserved.
-- Multiple configured Prophet runs use independent sales workbooks and output roots.
+- Each enabled sales group writes into the folder named by its `Output_Path`, with original PRN filenames preserved.
+- Multiple configured Prophet runs use independent sales workbooks. Enabled groups may use independent output folders.
 - Unchanged PRN inputs reuse Parquet; changed PRN inputs are reconverted; relevant parser-setting changes invalidate cache.
 - One file failure does not prevent other files from processing; missing sales keys in PRN are errors; unmatched sales-only keys are warnings.
 - Existing output is replaced only after a complete temporary file has been written.

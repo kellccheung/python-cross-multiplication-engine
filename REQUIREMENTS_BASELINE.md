@@ -42,7 +42,7 @@ The engine treats both numbers as the same unit. It cannot detect a monthly-prem
 - Zero target sales writes a structural copy with all numeric values `0.000000` and does not divide.
 - Positive target sales with a zero base premium fails that file/group.
 - Scaled values keep full precision until PRN write. Output numbers use exactly six decimal places.
-- One output folder per enabled group. Folder name equals the sales column header. Original PRN filenames are preserved.
+- One output folder per enabled group. The folder is the `Output_Path` on that Projection_Groups row. Original PRN filenames are preserved. The engine does not append the group name or the run id.
 - Source PRN files are never modified. Output replacement writes a temporary file in the destination directory, then uses `os.replace()`.
 
 ## Section 9 defaults adopted for v1
