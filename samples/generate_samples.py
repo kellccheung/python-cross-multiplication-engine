@@ -236,6 +236,7 @@ def write_config_workbook(path: Path) -> None:
     settings.append(["First_Data_Row", 5])
     settings.append(["Cache_Root", "cache"])
     settings.append(["Log_Root", "logs"])
+    settings.append(["Step", "compile"])
     style_header(settings)
     autosize(settings)
 

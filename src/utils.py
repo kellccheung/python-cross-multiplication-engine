@@ -1,9 +1,8 @@
-"""Shared helpers for paths, numbers, locks, and Excel flags."""
+"""Shared helpers for paths, numbers, and Excel flags."""
 
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 
 PROGRAM_ROOT = Path(__file__).resolve().parent.parent
@@ -90,33 +89,3 @@ def normalize_spcode(value: object) -> str:
     if len(text) > 4:
         raise ValueError(f"SPCODE must be at most four digits: {value!r}")
     return text.zfill(4)
-
-
-class ExecutionLock:
-    """Exclusive lock file so two processes cannot write the same output root."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._fd: int | None = None
-
-    def acquire(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            self._fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError as exc:
-            raise RuntimeError(f"Output root is already locked: {self.path}") from exc
-        os.write(self._fd, str(os.getpid()).encode("ascii"))
-
-    def release(self) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
-        if self.path.exists():
-            self.path.unlink()
-
-    def __enter__(self) -> ExecutionLock:
-        self.acquire()
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self.release()

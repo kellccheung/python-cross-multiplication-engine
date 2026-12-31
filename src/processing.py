@@ -1,4 +1,4 @@
-"""PRN parsing, Excel loading, scaling, cache, and output writing."""
+"""PRN parsing, Excel loading, scaling, compiled Parquet store, and output writing."""
 
 from __future__ import annotations
 
@@ -33,6 +33,8 @@ REQUIRED_RUN_COLUMNS = [
 REQUIRED_GROUP_COLUMNS = ["Run_ID", "Column_Name", "Enabled"]
 REQUIRED_SALES_COLUMNS = ["Product_Code", "SPCODE"]
 
+VALID_STEPS = {"compile", "scale"}
+
 
 @dataclass
 class Settings:
@@ -40,6 +42,7 @@ class Settings:
     first_data_row: int = 5
     cache_root: Path = field(default_factory=lambda: Path("cache"))
     log_root: Path = field(default_factory=lambda: Path("logs"))
+    step: str = "compile"
 
 
 @dataclass
@@ -67,6 +70,14 @@ class PrnDocument:
 class SalesTable:
     records: dict[tuple[str, str], dict[str, float]]
     keys: set[tuple[str, str]]
+
+
+@dataclass
+class CompiledFile:
+    filename: str
+    source_path: Path
+    parquet_path: Path
+    structure_path: Path
 
 
 def extract_file_key(filename: str) -> tuple[str, str]:
@@ -280,7 +291,17 @@ def load_settings(config_path: Path, root: Path) -> Settings:
         first_data_row=first_data_row,
         cache_root=cache_root,
         log_root=log_root,
+        step=parse_step(values.get("Step")),
     )
+
+
+def parse_step(value: object) -> str:
+    if value is None or str(value).strip() == "":
+        raise ValueError("Step is required and must be compile or scale")
+    step = str(value).strip().lower()
+    if step not in VALID_STEPS:
+        raise ValueError(f"Step must be compile or scale: {value!r}")
+    return step
 
 
 def load_run_configs(config_path: Path, root: Path) -> list[RunConfig]:
@@ -463,12 +484,12 @@ def read_cache(source_path: Path, parquet_path: Path, structure_path: Path) -> P
     )
 
 
-def load_prn_with_cache(
+def compile_prn(
     path: Path,
     settings: Settings,
     cache_root: Path,
     run_id: str,
-) -> tuple[PrnDocument, bool]:
+) -> bool:
     parquet_path, structure_path, manifest_path = cache_paths(cache_root, run_id, path.name)
     manifest = load_manifest(manifest_path)
     entry = manifest.get("files", {}).get(str(path))
@@ -480,13 +501,14 @@ def load_prn_with_cache(
         parquet_path,
         structure_path,
     ):
-        return read_cache(path, parquet_path, structure_path), True
+        return True
 
     document = read_prn(path, settings.header_row, settings.first_data_row)
     write_cache(document, parquet_path, structure_path)
     size, mtime_ns = source_signature(path)
     manifest.setdefault("files", {})[str(path)] = {
         "source_path": str(path),
+        "filename": path.name,
         "size": size,
         "mtime_ns": mtime_ns,
         "header_row": settings.header_row,
@@ -496,7 +518,39 @@ def load_prn_with_cache(
         "status": "ok",
     }
     write_manifest(manifest_path, manifest)
-    return document, False
+    return False
+
+
+def load_compiled_prn(compiled: CompiledFile) -> PrnDocument:
+    if not compiled.parquet_path.is_file() or not compiled.structure_path.is_file():
+        raise ValueError(f"Compiled files are missing for {compiled.filename}")
+    return read_cache(compiled.source_path, compiled.parquet_path, compiled.structure_path)
+
+
+def list_compiled_files(cache_root: Path, run_id: str) -> list[CompiledFile]:
+    manifest_path = cache_root / run_id / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"Compiled manifest does not exist: {manifest_path}")
+    manifest = load_manifest(manifest_path)
+    compiled_files: list[CompiledFile] = []
+    for key, entry in manifest.get("files", {}).items():
+        if not isinstance(entry, dict) or entry.get("status") != "ok":
+            continue
+        source_path = Path(str(entry.get("source_path") or key))
+        filename = str(entry.get("filename") or source_path.name)
+        parquet_path = Path(str(entry.get("parquet") or ""))
+        structure_path = Path(str(entry.get("structure") or ""))
+        compiled_files.append(
+            CompiledFile(
+                filename=filename,
+                source_path=source_path,
+                parquet_path=parquet_path,
+                structure_path=structure_path,
+            )
+        )
+    if not compiled_files:
+        raise ValueError(f"No compiled PRN files found for run {run_id}")
+    return sorted(compiled_files, key=lambda item: item.filename.lower())
 
 
 def scaling_factor(target_sales: float, base_premium: float) -> float | None:

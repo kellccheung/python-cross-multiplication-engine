@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -18,9 +18,9 @@ sys.path.insert(0, str(SRC))
 
 from main import main  # noqa: E402
 from processing import (  # noqa: E402
+    compile_prn,
     extract_file_key,
     first_row_premium,
-    load_prn_with_cache,
     load_sales,
     read_prn,
     scale_prn_data,
@@ -60,6 +60,7 @@ def write_config(
     first_data_row: int = 5,
     cache_root: str = "cache",
     log_root: str = "logs",
+    step: str | None = "compile",
 ) -> None:
     workbook = Workbook()
     run_sheet = workbook.active
@@ -86,8 +87,24 @@ def write_config(
     settings.append(["First_Data_Row", first_data_row])
     settings.append(["Cache_Root", cache_root])
     settings.append(["Log_Root", log_root])
+    if step is not None:
+        settings.append(["Step", step])
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
+
+
+def set_config_step(path: Path, step: str) -> None:
+    workbook = load_workbook(path)
+    sheet = workbook["Settings"]
+    for row in sheet.iter_rows(min_row=2):
+        if row[0].value == "Step":
+            row[1].value = step
+            workbook.save(path)
+            workbook.close()
+            return
+    sheet.append(["Step", step])
+    workbook.save(path)
+    workbook.close()
 
 
 class EngineTests(unittest.TestCase):
@@ -134,7 +151,7 @@ class EngineTests(unittest.TestCase):
             scaling_factor(100.0, 0.0)
         self.assertIsNone(scaling_factor(0.0, 0.0))
 
-    def test_cache_reuse_and_invalidation(self) -> None:
+    def test_compile_skip_and_rebuild(self) -> None:
         source = self.temp / "input" / "C07A2V#1401.PRN"
         source.parent.mkdir()
         write_prn(source, "C07A2V", 680.4)
@@ -143,29 +160,24 @@ class EngineTests(unittest.TestCase):
             first_data_row=5,
             cache_root=self.temp / "cache",
             log_root=self.temp / "logs",
+            step="compile",
         )
-        first, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
-        self.assertFalse(from_cache)
-        second, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
-        self.assertTrue(from_cache)
-        self.assertEqual(first.data["AMOUNT"][0], second.data["AMOUNT"][0])
+        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertTrue(compile_prn(source, settings, settings.cache_root, "RUN1"))
 
         time.sleep(0.05)
         write_prn(source, "C07A2V", 700.0)
-        third, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
-        self.assertFalse(from_cache)
-        self.assertEqual(first_row_premium(third.data), 700.0)
+        self.assertFalse(compile_prn(source, settings, settings.cache_root, "RUN1"))
+        self.assertTrue(compile_prn(source, settings, settings.cache_root, "RUN1"))
 
-        _, from_cache = load_prn_with_cache(source, settings, settings.cache_root, "RUN1")
-        self.assertTrue(from_cache)
         shifted = ProcessingSettings(
             header_row=3,
             first_data_row=6,
             cache_root=self.temp / "cache",
             log_root=self.temp / "logs",
+            step="compile",
         )
-        _, from_cache = load_prn_with_cache(source, shifted, shifted.cache_root, "RUN1")
-        self.assertFalse(from_cache)
+        self.assertFalse(compile_prn(source, shifted, shifted.cache_root, "RUN1"))
 
     def test_sales_reads_cached_formula_result(self) -> None:
         sales = load_sales(
@@ -226,12 +238,15 @@ class EngineTests(unittest.TestCase):
             ],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
+            step="compile",
         )
         return config
 
     def test_error_continuation_and_multi_run_isolation(self) -> None:
         config = self._prepare_run_tree()
-        # Point PROGRAM_ROOT-relative resolution at absolute paths already stored.
+        self.assertEqual(main([str(config)]), 0)
+
+        set_config_step(config, "scale")
         exit_code = main([str(config)])
         self.assertEqual(exit_code, 1)
 
@@ -256,7 +271,7 @@ class EngineTests(unittest.TestCase):
         zero_first = zero_lines[4].split(",")
         self.assertTrue(all(value == "0.000000" for value in zero_first))
 
-        reports = list((self.temp / "logs").glob("run_*.csv"))
+        reports = list((self.temp / "logs").glob("scale_*.csv"))
         self.assertEqual(len(reports), 1)
         with reports[0].open(encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
@@ -294,8 +309,113 @@ class EngineTests(unittest.TestCase):
             groups=[("RUN_A", "27Q1", True)],
             cache_root=str(self.temp / "cache"),
             log_root=str(self.temp / "logs"),
+            step="compile",
         )
         self.assertEqual(main([str(config)]), 0)
+        set_config_step(config, "scale")
+        self.assertEqual(main([str(config)]), 0)
+
+    def test_scale_fails_without_compile(self) -> None:
+        input_a = self.temp / "input"
+        input_a.mkdir()
+        write_prn(input_a / "C07A2V#1401.PRN", "C07A2V", 680.4)
+        write_sales(self.temp / "sales.xlsx", [("C07A2V", "1401", "A", 100000, 80000)])
+        config = self.temp / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                (
+                    "RUN_A",
+                    True,
+                    str(input_a),
+                    str(self.temp / "sales.xlsx"),
+                    "Sales",
+                    str(self.temp / "output"),
+                )
+            ],
+            groups=[("RUN_A", "27Q1", True)],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+            step="scale",
+        )
+        self.assertEqual(main([str(config)]), 1)
+        self.assertFalse((self.temp / "output" / "27Q1" / "C07A2V#1401.PRN").exists())
+
+    def test_scale_succeeds_after_prn_files_are_deleted(self) -> None:
+        input_a = self.temp / "input"
+        input_a.mkdir()
+        source = input_a / "C07A2V#1401.PRN"
+        write_prn(source, "C07A2V", 680.4)
+        write_sales(self.temp / "sales.xlsx", [("C07A2V", "1401", "A", 100000, 80000)])
+        config = self.temp / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                (
+                    "RUN_A",
+                    True,
+                    str(input_a),
+                    str(self.temp / "sales.xlsx"),
+                    "Sales",
+                    str(self.temp / "output"),
+                )
+            ],
+            groups=[("RUN_A", "27Q1", True)],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+            step="compile",
+        )
+        self.assertEqual(main([str(config)]), 0)
+        source.unlink()
+        input_a.rmdir()
+        set_config_step(config, "scale")
+        self.assertEqual(main([str(config)]), 0)
+        output = self.temp / "output" / "27Q1" / "C07A2V#1401.PRN"
+        self.assertTrue(output.is_file())
+        lines = output.read_text(encoding="utf-8").splitlines()
+        header = lines[2].split(",")
+        first = lines[4].split(",")
+        self.assertEqual(first[header.index("ANN_PREM_IF_USD_1")], "100000.000000")
+
+    def test_missing_or_invalid_step_fails(self) -> None:
+        config = self.temp / "config.xlsx"
+        write_config(
+            config,
+            runs=[
+                (
+                    "RUN_A",
+                    True,
+                    str(self.temp / "input"),
+                    str(self.temp / "sales.xlsx"),
+                    "Sales",
+                    str(self.temp / "output"),
+                )
+            ],
+            groups=[("RUN_A", "27Q1", True)],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+            step=None,
+        )
+        self.assertEqual(main([str(config)]), 1)
+
+        write_config(
+            config,
+            runs=[
+                (
+                    "RUN_A",
+                    True,
+                    str(self.temp / "input"),
+                    str(self.temp / "sales.xlsx"),
+                    "Sales",
+                    str(self.temp / "output"),
+                )
+            ],
+            groups=[("RUN_A", "27Q1", True)],
+            cache_root=str(self.temp / "cache"),
+            log_root=str(self.temp / "logs"),
+            step="both",
+        )
+        self.assertEqual(main([str(config)]), 1)
 
 
 if __name__ == "__main__":
