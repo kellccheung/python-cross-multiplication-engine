@@ -32,6 +32,7 @@ from processing import (  # noqa: E402
     write_manifest,
 )
 from processing import Settings as ProcessingSettings  # noqa: E402
+from utils import format_six  # noqa: E402
 
 
 def write_prn(path: Path, product: str, premium: float, extra_value: float = 2.0) -> None:
@@ -133,15 +134,80 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(document.columns), 168)
         self.assertTrue(all(dtype == pl.Float64 for dtype in document.data.schema.values()))
 
-    def test_non_numeric_data_cell_fails_parse(self) -> None:
+    def _write_modified_prn(self, mutator) -> Path:
         path = self.temp / "C07A2V#1401.PRN"
         write_prn(path, "C07A2V", 680.4)
         lines = path.read_text(encoding="ascii").splitlines()
-        cells = lines[4].split(",")
-        cells[1] = "TEXT"
-        lines[4] = ",".join(cells)
+        mutator(lines)
         path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", newline="")
-        with self.assertRaises(ValueError):
+        return path
+
+    def test_non_numeric_data_cell_fails_parse(self) -> None:
+        def mutate(lines: list[str]) -> None:
+            cells = lines[4].split(",")
+            cells[1] = "TEXT"
+            lines[4] = ",".join(cells)
+
+        path = self._write_modified_prn(mutate)
+        with self.assertRaisesRegex(ValueError, r"PRN row 5 contains a non-numeric data cell: 'TEXT'"):
+            read_prn(path, 3, 5)
+
+    def test_blank_and_non_finite_data_cells_fail_parse(self) -> None:
+        def blank(lines: list[str]) -> None:
+            cells = lines[4].split(",")
+            cells[1] = ""
+            lines[4] = ",".join(cells)
+
+        path = self._write_modified_prn(blank)
+        with self.assertRaisesRegex(ValueError, r"PRN row 5 contains a blank data cell"):
+            read_prn(path, 3, 5)
+
+        def nan_cell(lines: list[str]) -> None:
+            cells = lines[5].split(",")
+            cells[1] = "nan"
+            lines[5] = ",".join(cells)
+
+        path = self._write_modified_prn(nan_cell)
+        with self.assertRaisesRegex(ValueError, r"PRN row 6 contains a non-numeric data cell: 'nan'"):
+            read_prn(path, 3, 5)
+
+        def inf_cell(lines: list[str]) -> None:
+            cells = lines[4].split(",")
+            cells[3] = "inf"
+            lines[4] = ",".join(cells)
+
+        path = self._write_modified_prn(inf_cell)
+        with self.assertRaisesRegex(ValueError, r"PRN row 5 contains a non-numeric data cell: 'inf'"):
+            read_prn(path, 3, 5)
+
+    def test_wrong_column_count_fails_parse(self) -> None:
+        def mutate(lines: list[str]) -> None:
+            lines[4] = lines[4] + ",1.000000"
+
+        path = self._write_modified_prn(mutate)
+        with self.assertRaisesRegex(ValueError, r"PRN row 5 has 5 columns; expected 4"):
+            read_prn(path, 3, 5)
+
+    def test_space_padded_numeric_cells_are_accepted(self) -> None:
+        def mutate(lines: list[str]) -> None:
+            cells = lines[4].split(",")
+            cells[1] = " 2.0 "
+            cells[3] = " 10.000000"
+            lines[4] = ",".join(cells)
+
+        path = self._write_modified_prn(mutate)
+        document = read_prn(path, 3, 5)
+        self.assertEqual(document.data["OTHER"][0], 2.0)
+        self.assertEqual(document.data["AMOUNT"][0], 10.0)
+
+    def test_quoted_numeric_cell_fails_parse(self) -> None:
+        def mutate(lines: list[str]) -> None:
+            cells = lines[4].split(",")
+            cells[1] = '"2.0"'
+            lines[4] = ",".join(cells)
+
+        path = self._write_modified_prn(mutate)
+        with self.assertRaisesRegex(ValueError, r"""PRN row 5 contains a non-numeric data cell: '"2.0"'"""):
             read_prn(path, 3, 5)
 
     def test_scaling_and_six_decimals(self) -> None:
@@ -153,7 +219,10 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(scaled["ANN_PREM_IF_USD_1"][0], 100000.0)
         self.assertAlmostEqual(scaled["AMOUNT"][0], 10.0 * factor)
         self.assertAlmostEqual(scaled["t"][1], 1.0 * factor)
-        rendered = render_prn(document, scaled).splitlines()
+        rendered_text = render_prn(document, scaled)
+        self.assertTrue(rendered_text.endswith("\r\n"))
+        self.assertNotIn("\n", rendered_text.replace("\r\n", ""))
+        rendered = rendered_text.splitlines()
         header = rendered[2].split(",")
         first = rendered[4].split(",")
         second = rendered[5].split(",")
@@ -168,9 +237,90 @@ class EngineTests(unittest.TestCase):
         scaled = scale_prn_data(document.data, None)
         for column in scaled.columns:
             self.assertTrue(all(value == 0.0 for value in scaled[column].to_list()))
-        rendered = render_prn(document, scaled).splitlines()
+        rendered_text = render_prn(document, scaled)
+        self.assertTrue(rendered_text.endswith("\r\n"))
+        rendered = rendered_text.splitlines()
         for line in rendered[4:]:
             self.assertTrue(all(value == "0.000000" for value in line.split(",")))
+
+    def test_render_matches_six_decimal_format(self) -> None:
+        path = self.temp / "C07A2V#1401.PRN"
+        write_prn(path, "C07A2V", 680.4)
+        document = read_prn(path, 3, 5)
+        values = pl.DataFrame(
+            {
+                "t": [0.0, -0.0],
+                "OTHER": [1.2345675, 0.0000004],
+                "ANN_PREM_IF_USD_1": [680.4, -0.0000005],
+                "AMOUNT": [10.0, 1.2345665],
+            }
+        )
+        rendered = render_prn(document, values)
+        expected_rows = [
+            ",".join(format_six(float(cell)) for cell in row) for row in values.iter_rows()
+        ]
+        self.assertEqual(
+            rendered,
+            "\r\n".join(document.leading_lines + expected_rows + document.trailing_lines)
+            + "\r\n",
+        )
+        data_lines = rendered.split("\r\n")[4:6]
+        self.assertEqual(data_lines[0].split(",")[0], "0.000000")
+        self.assertEqual(data_lines[1].split(",")[0], "-0.000000")
+        self.assertEqual(data_lines[0].split(",")[1], "1.234568")
+        self.assertEqual(data_lines[0].split(",")[2], "680.400000")
+        self.assertEqual(data_lines[1].split(",")[1], "0.000000")
+        self.assertEqual(data_lines[1].split(",")[2], "-0.000000")
+
+        sample = ROOT / "samples" / "input" / "SAMPLE_A" / "C07A2V#1401.PRN"
+        sample_document = read_prn(sample, 3, 5)
+        factor = scaling_factor(100000, 680.4)
+        scaled = scale_prn_data(sample_document.data, factor)
+        sample_rendered = render_prn(sample_document, scaled)
+        sample_expected = [
+            ",".join(format_six(float(cell)) for cell in row) for row in scaled.iter_rows()
+        ]
+        self.assertEqual(
+            sample_rendered,
+            "\r\n".join(
+                sample_document.leading_lines
+                + sample_expected
+                + sample_document.trailing_lines
+            )
+            + "\r\n",
+        )
+        self.assertTrue(sample_rendered.endswith("\r\n"))
+        first_sample_row = sample_rendered.split("\r\n")[4].split(",")
+        self.assertEqual(len(first_sample_row), 168)
+        self.assertEqual(
+            first_sample_row[sample_document.columns.index("ANN_PREM_IF_USD_1")],
+            "100000.000000",
+        )
+        unscaled_rendered = render_prn(sample_document, sample_document.data)
+        unscaled_first = unscaled_rendered.split("\r\n")[4].split(",")
+        self.assertEqual(
+            unscaled_first[sample_document.columns.index("ANN_PREM_IF_USD_1")],
+            "680.400000",
+        )
+        self.assertTrue(all(len(value.split(".")[1]) == 6 for value in first_sample_row))
+
+    def test_render_rejects_non_finite_values(self) -> None:
+        path = self.temp / "C07A2V#1401.PRN"
+        write_prn(path, "C07A2V", 680.4)
+        document = read_prn(path, 3, 5)
+        bad = document.data.with_columns(pl.lit(float("nan")).alias("AMOUNT"))
+        with self.assertRaisesRegex(ValueError, "non-finite output value"):
+            render_prn(document, bad)
+
+    def test_trailing_blank_lines_are_preserved(self) -> None:
+        path = self.temp / "C07A2V#1401.PRN"
+        write_prn(path, "C07A2V", 680.4)
+        path.write_text(path.read_text(encoding="ascii") + "\r\n\r\n", encoding="ascii", newline="")
+        document = read_prn(path, 3, 5)
+        self.assertEqual(document.trailing_lines, ["", ""])
+        rendered = render_prn(document, document.data)
+        self.assertTrue(rendered.endswith("\r\n\r\n\r\n"))
+        self.assertEqual(rendered.split("\r\n")[-3:-1], ["", ""])
 
     def test_zero_base_premium_fails_positive_sales(self) -> None:
         with self.assertRaises(ValueError):

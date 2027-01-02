@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
@@ -12,7 +13,6 @@ import polars as pl
 from openpyxl import load_workbook
 
 from utils import (
-    format_six,
     normalize_product_code,
     normalize_spcode,
     parse_enabled,
@@ -119,6 +119,84 @@ def parse_header_columns(header_line: str) -> list[str]:
     return columns
 
 
+def _frame_has_invalid_numbers(data: pl.DataFrame) -> bool:
+    if data.null_count().sum_horizontal().item():
+        return True
+    if data.height == 0 or data.width == 0:
+        return False
+    return not all(data.select(pl.all().is_finite().all()).row(0))
+
+
+def _read_float64_csv(text: str, columns: list[str]) -> pl.DataFrame:
+    return pl.read_csv(
+        io.StringIO(text),
+        has_header=False,
+        new_columns=columns,
+        schema={column: pl.Float64 for column in columns},
+        quote_char=None,
+    )
+
+
+def _try_parse_float64_block(text: str, columns: list[str]) -> pl.DataFrame | None:
+    try:
+        data = _read_float64_csv(text, columns)
+    except Exception:
+        return None
+    if _frame_has_invalid_numbers(data):
+        return None
+    return data
+
+
+def _parse_prn_data_rows_python(
+    split_rows: list[list[str]], columns: list[str], first_data_row: int
+) -> pl.DataFrame:
+    parsed_rows: list[list[float]] = []
+    for offset, cells in enumerate(split_rows, start=first_data_row):
+        parsed_row: list[float] = []
+        for cell in cells:
+            try:
+                parsed_row.append(parse_finite_number(cell))
+            except (TypeError, ValueError) as exc:
+                if cell.strip() == "":
+                    raise ValueError(f"PRN row {offset} contains a blank data cell") from exc
+                raise ValueError(
+                    f"PRN row {offset} contains a non-numeric data cell: {cell!r}"
+                ) from exc
+        parsed_rows.append(parsed_row)
+    return pl.DataFrame(
+        parsed_rows,
+        schema={column: pl.Float64 for column in columns},
+        orient="row",
+    )
+
+
+def _parse_prn_data_rows(
+    data_lines: list[str], columns: list[str], first_data_row: int
+) -> pl.DataFrame:
+    expected = len(columns)
+    split_rows: list[list[str]] = []
+    for offset, line in enumerate(data_lines, start=first_data_row):
+        cells = line.split(",")
+        if len(cells) != expected:
+            raise ValueError(
+                f"PRN row {offset} has {len(cells)} columns; expected {expected}"
+            )
+        split_rows.append(cells)
+
+    parsed = _try_parse_float64_block("\n".join(data_lines), columns)
+    if parsed is not None:
+        return parsed
+
+    stripped_text = "\n".join(
+        ",".join(cell.strip() for cell in cells) for cells in split_rows
+    )
+    parsed = _try_parse_float64_block(stripped_text, columns)
+    if parsed is not None:
+        return parsed
+
+    return _parse_prn_data_rows_python(split_rows, columns, first_data_row)
+
+
 def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
     if header_row < 1 or first_data_row <= header_row:
         raise ValueError("Header_Row and First_Data_Row are invalid")
@@ -135,30 +213,7 @@ def read_prn(path: Path, header_row: int, first_data_row: int) -> PrnDocument:
     if not data_lines:
         raise ValueError(f"PRN file has no data rows: {path.name}")
 
-    parsed_rows: list[list[float]] = []
-    for offset, line in enumerate(data_lines, start=first_data_row):
-        cells = line.split(",")
-        if len(cells) != len(columns):
-            raise ValueError(
-                f"PRN row {offset} has {len(cells)} columns; expected {len(columns)}"
-            )
-        parsed_row: list[float] = []
-        for cell in cells:
-            try:
-                parsed_row.append(parse_finite_number(cell))
-            except (TypeError, ValueError) as exc:
-                if cell.strip() == "":
-                    raise ValueError(f"PRN row {offset} contains a blank data cell") from exc
-                raise ValueError(
-                    f"PRN row {offset} contains a non-numeric data cell: {cell!r}"
-                ) from exc
-        parsed_rows.append(parsed_row)
-
-    data = pl.DataFrame(
-        parsed_rows,
-        schema={column: pl.Float64 for column in columns},
-        orient="row",
-    )
+    data = _parse_prn_data_rows(data_lines, columns, first_data_row)
     premium = first_row_premium(data)
     if premium is None:
         raise ValueError(f"First data row {PREMIUM_COLUMN} is not a finite number")
@@ -200,9 +255,25 @@ def scale_prn_data(data: pl.DataFrame, factor: float | None) -> pl.DataFrame:
 
 
 def render_prn(document: PrnDocument, data: pl.DataFrame) -> str:
+    numeric = (
+        data
+        if all(dtype == pl.Float64 for dtype in data.schema.values())
+        else data.cast(pl.Float64)
+    )
+    if numeric.height and _frame_has_invalid_numbers(numeric):
+        raise ValueError("non-finite output value")
+    buffer = io.StringIO()
+    numeric.write_csv(
+        buffer,
+        include_header=False,
+        line_terminator="\r\n",
+        float_precision=6,
+    )
+    data_lines = buffer.getvalue().split("\r\n")
+    if data_lines and data_lines[-1] == "":
+        data_lines.pop()
     lines = list(document.leading_lines)
-    for row in data.iter_rows():
-        lines.append(",".join(format_six(float(cell)) for cell in row))
+    lines.extend(data_lines)
     lines.extend(document.trailing_lines)
     return "\r\n".join(lines) + "\r\n"
 
